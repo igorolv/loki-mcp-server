@@ -8,6 +8,8 @@ import ru.it_spectrum.ai.loki.mcp.client.LokiHttpClient;
 import ru.it_spectrum.ai.loki.mcp.client.LokiResponses.SeriesResponse;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionDefinition;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionRegistry;
+import ru.it_spectrum.ai.loki.mcp.connection.DirectorySource;
+import ru.it_spectrum.ai.loki.mcp.directory.DirectoryLogReader;
 import ru.it_spectrum.ai.loki.mcp.error.ErrorCode;
 
 import java.time.Clock;
@@ -32,6 +34,7 @@ public class DiscoveryService {
     private static final int MAX_SERIES = 50;
     private final ConnectionRegistry registry;
     private final LokiHttpClient client;
+    private final DirectoryLogReader directoryReader;
     private final Clock clock;
 
     @Autowired
@@ -42,6 +45,7 @@ public class DiscoveryService {
     public DiscoveryService(ConnectionRegistry registry, LokiHttpClient client, Clock clock) {
         this.registry = registry;
         this.client = client;
+        this.directoryReader = new DirectoryLogReader();
         this.clock = clock;
     }
 
@@ -60,9 +64,11 @@ public class DiscoveryService {
             throw Errors.invalid("label must be a label name, e.g. \"app\".");
         }
         if (selector != null) return discoverSeries(definition, range, requested, selector);
-        var values = new TreeSet<>(requested == null
-                ? client.labels(connection, range.start(), range.end()).values()
-                : client.labelValues(connection, requested, range.start(), range.end()).values());
+        var values = new TreeSet<>(definition.source() instanceof DirectorySource
+                ? (requested == null ? directoryReader.discoverLabels(definition)
+                : directoryReader.discoverLabelValues(definition, requested))
+                : (requested == null ? client.labels(connection, range.start(), range.end()).values()
+                : client.labelValues(connection, requested, range.start(), range.end()).values()));
         String header = (requested == null ? "Labels" : "Values of " + requested)
                 + " — " + connection + ", " + window(range, definition.timezone()) + ": " + values.size() + ".";
         var lines = new ArrayList<>(values.stream().limit(requested == null ? MAX_NAMES : MAX_VALUES)
@@ -81,6 +87,11 @@ public class DiscoveryService {
     }
 
     private String discoverSeries(ConnectionDefinition definition, QueryTime.Range range, String label, String match) {
+        if (definition.source() instanceof DirectorySource) {
+            var response = new SeriesResponse(directoryReader.discoverSeries(definition, match));
+            if (label == null) return seriesText(definition, range, response, "found in directory");
+            return scopedValuesText(definition, range, label, response, "found in directory");
+        }
         SeriesResponse response;
         try {
             response = client.series(definition.name(), match, range.start(), range.end());
@@ -96,28 +107,29 @@ public class DiscoveryService {
             }
             throw failure;
         }
-        if (label == null) return seriesText(definition, range, response);
-        return scopedValuesText(definition, range, label, response);
+        if (label == null) return seriesText(definition, range, response, "returned by Loki");
+        return scopedValuesText(definition, range, label, response, "returned by Loki");
     }
 
-    private String seriesText(ConnectionDefinition definition, QueryTime.Range range, SeriesResponse response) {
+    private String seriesText(ConnectionDefinition definition, QueryTime.Range range, SeriesResponse response,
+                              String origin) {
         var rows = new TreeSet<String>();
         for (Map<String, String> labels : response.labelSets()) rows.add(labelSet(labels));
         String header = "Series — " + definition.name() + ", " + window(range, definition.timezone())
-                + ": " + rows.size() + " label sets returned by Loki.";
-        return boundedSeriesText(definition, header, rows, MAX_SERIES, "label sets returned by Loki",
+                + ": " + rows.size() + " label sets " + origin + ".";
+        return boundedSeriesText(definition, header, rows, MAX_SERIES, "label sets " + origin,
                 "Label sets do not count log lines; use countLogs or queryLogs to check lines in the window.");
     }
 
     private String scopedValuesText(ConnectionDefinition definition, QueryTime.Range range, String label,
-                                    SeriesResponse response) {
+                                    SeriesResponse response, String origin) {
         var values = new TreeSet<String>();
         for (Map<String, String> labels : response.labelSets()) {
             if (labels.containsKey(label)) values.add(quote(labels.get(label)));
         }
         String header = "Values of " + label + " among series — " + definition.name() + ", "
                 + window(range, definition.timezone()) + ": " + values.size() + " values from "
-                + response.labelSets().size() + " label sets returned by Loki.";
+                + response.labelSets().size() + " label sets " + origin + ".";
         return boundedSeriesText(definition, header, values, MAX_VALUES, "values found among the returned label sets",
                 "These values describe stream labels, not log-line counts; use countLogs or queryLogs to check lines.");
     }

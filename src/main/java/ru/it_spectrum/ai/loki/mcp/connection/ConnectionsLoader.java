@@ -9,12 +9,16 @@ import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -46,14 +50,12 @@ public final class ConnectionsLoader {
             for (var pair : config.connections().entrySet()) {
                 Entry entry = pair.getValue();
                 if (entry == null) throw Errors.configuration();
-                Auth a = entry.auth();
-                ConnectionAuth auth = a == null ? ConnectionAuth.NONE : new ConnectionAuth(a.type(),
-                        resolve(a.username(), environment), resolve(a.password(), environment), resolve(a.token(), environment));
+                ConnectionSource source = loadSource(path, entry, environment);
                 ParserFormats formats = entry.formatFile() == null ? new ParserFormats(List.of(), List.of(), null)
                         : loaded.computeIfAbsent(resolvePath(path, resolve(entry.formatFile(), environment)),
                         ConnectionsLoader::loadFormatFile);
                 Limits l = entry.limits() == null ? new Limits(null, null, null, null, null, null, null, null,
-                        null, null, null, null, null) : entry.limits();
+                        null, null, null, null, null, null, null) : entry.limits();
                 ConnectionLimits d = ConnectionLimits.DEFAULTS;
                 var limits = new ConnectionLimits(or(l.connectTimeoutMs(), d.connectTimeoutMs()),
                         or(l.requestTimeoutMs(), d.requestTimeoutMs()), or(l.maxHttpResponseBytes(), d.maxHttpResponseBytes()),
@@ -65,10 +67,11 @@ public final class ConnectionsLoader {
                         l.maxTimeCountIntervalSeconds() == null ? d.maxTimeCountIntervalSeconds() : l.maxTimeCountIntervalSeconds(),
                         l.maxDiscoveryIntervalSeconds() == null ? d.maxDiscoveryIntervalSeconds() : l.maxDiscoveryIntervalSeconds(),
                         l.maxSeriesIntervalSeconds() == null ? d.maxSeriesIntervalSeconds() : l.maxSeriesIntervalSeconds(),
-                        or(l.maxExportDurationMs(), d.maxExportDurationMs()));
+                        or(l.maxExportDurationMs(), d.maxExportDurationMs()),
+                        l.maxScanBytes() == null ? d.maxScanBytes() : l.maxScanBytes(),
+                        or(l.maxEventBytes(), d.maxEventBytes()));
                 definitions.add(new ConnectionDefinition(pair.getKey(), entry.description(), entry.hint(),
-                        URI.create(resolve(entry.url(), environment)), auth, resolve(entry.tenant(), environment),
-                        ZoneId.of(entry.timezone() == null ? "UTC" : entry.timezone()), limits,
+                        source, ZoneId.of(entry.timezone() == null ? "UTC" : entry.timezone()), limits,
                         entry.serviceLabels() == null ? ConnectionDefinition.DEFAULT_SERVICE_LABELS : entry.serviceLabels(),
                         formats.formats(), formats.jsonFormats(), formats.framePattern(),
                         template(entry.exportFormat())));
@@ -176,14 +179,77 @@ public final class ConnectionsLoader {
         return value == null || value.isBlank() ? null : value.strip();
     }
 
+    private static ConnectionSource loadSource(Path connectionsPath, Entry entry, UnaryOperator<String> environment) {
+        String type = entry.type() == null ? "loki" : entry.type();
+        if ("loki".equals(type)) {
+            if (entry.directory() != null || entry.files() != null) throw Errors.configuration();
+            Auth a = entry.auth();
+            ConnectionAuth auth = a == null ? ConnectionAuth.NONE : new ConnectionAuth(a.type(),
+                    resolve(a.username(), environment), resolve(a.password(), environment), resolve(a.token(), environment));
+            return new LokiSource(URI.create(resolve(entry.url(), environment)), auth,
+                    resolve(entry.tenant(), environment));
+        }
+        if ("directory".equals(type)) {
+            if (entry.url() != null || entry.auth() != null || entry.tenant() != null) throw Errors.configuration();
+            if (entry.directory() == null || entry.directory().isBlank() || entry.files() == null) {
+                throw Errors.configuration();
+            }
+            Path directory = resolvePath(connectionsPath, resolve(entry.directory(), environment));
+            var fileRules = new ArrayList<DirectoryFileRule>();
+            for (FileRuleEntry file : entry.files()) {
+                if (file == null || file.records() == null) throw Errors.configuration();
+                Charset charset = file.charset() == null ? StandardCharsets.UTF_8 : Charset.forName(file.charset());
+                var records = new ArrayList<RecordRule>();
+                for (RecordRuleEntry record : file.records()) {
+                    if (record == null) throw Errors.configuration();
+                    RecordRule.TimestampType tsType = parseTimestampType(record.timestampType());
+                    DateTimeFormatter formatter = tsType == RecordRule.TimestampType.PATTERN
+                            ? compileFormatter(record.timestampPattern())
+                            : null;
+                    if (tsType != RecordRule.TimestampType.PATTERN && record.timestampPattern() != null) {
+                        throw Errors.configuration();
+                    }
+                    records.add(new RecordRule(compile(record.startPattern()), tsType,
+                            record.timestampGroup(), formatter));
+                }
+                fileRules.add(new DirectoryFileRule(file.glob(), charset, records));
+            }
+            return new DirectorySource(directory, fileRules);
+        }
+        throw Errors.configuration();
+    }
+
+    private static RecordRule.TimestampType parseTimestampType(String value) {
+        if (value == null) throw Errors.configuration();
+        return switch (value) {
+            case "epochMillis" -> RecordRule.TimestampType.EPOCH_MILLIS;
+            case "isoOffset" -> RecordRule.TimestampType.ISO_OFFSET;
+            case "pattern" -> RecordRule.TimestampType.PATTERN;
+            default -> throw Errors.configuration();
+        };
+    }
+
+    private static DateTimeFormatter compileFormatter(String pattern) {
+        if (pattern == null || pattern.isBlank() || pattern.length() > 128) throw Errors.configuration();
+        return DateTimeFormatter.ofPattern(pattern, Locale.ROOT);
+    }
+
     public record Config(List<ConnectionDefinition> connections, List<Path> exportRoots) {
     }
 
     private record FileConfig(Map<String, Entry> connections, List<String> exportRoots) {
     }
 
-    private record Entry(String description, String hint, String url, Auth auth, String tenant, String timezone,
-                         Limits limits, List<String> serviceLabels, String formatFile, String exportFormat) {
+    private record Entry(String type, String description, String hint, String url, Auth auth, String tenant,
+                         String directory, List<FileRuleEntry> files, String timezone, Limits limits,
+                         List<String> serviceLabels, String formatFile, String exportFormat) {
+    }
+
+    private record FileRuleEntry(String glob, String charset, List<RecordRuleEntry> records) {
+    }
+
+    private record RecordRuleEntry(String startPattern, String timestampType, String timestampGroup,
+                                   String timestampPattern) {
     }
 
     private record ParserFormats(List<LineFormat> formats, List<JsonFormat> jsonFormats, Pattern framePattern) {
@@ -205,8 +271,8 @@ public final class ConnectionsLoader {
     private record Limits(Integer connectTimeoutMs, Integer requestTimeoutMs, Integer maxHttpResponseBytes,
                           Integer maxResponseBytes, Integer maxEntries, Long maxIntervalSeconds,
                           Integer maxExportLines, Long maxExportBytes,
-                           Long maxCountIntervalSeconds, Long maxTimeCountIntervalSeconds,
-                           Long maxDiscoveryIntervalSeconds, Long maxSeriesIntervalSeconds,
-                           Integer maxExportDurationMs) {
+                          Long maxCountIntervalSeconds, Long maxTimeCountIntervalSeconds,
+                          Long maxDiscoveryIntervalSeconds, Long maxSeriesIntervalSeconds,
+                          Integer maxExportDurationMs, Long maxScanBytes, Integer maxEventBytes) {
     }
 }

@@ -4,7 +4,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import ru.it_spectrum.ai.loki.mcp.client.LokiHttpClient;
 import ru.it_spectrum.ai.loki.mcp.client.LokiResponses;
+import ru.it_spectrum.ai.loki.mcp.connection.ConnectionDefinition;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionRegistry;
+import ru.it_spectrum.ai.loki.mcp.connection.DirectorySource;
+import ru.it_spectrum.ai.loki.mcp.directory.DirectoryCount;
+import ru.it_spectrum.ai.loki.mcp.directory.DirectoryLogReader;
 import ru.it_spectrum.ai.loki.mcp.error.ErrorCode;
 import ru.it_spectrum.ai.loki.mcp.error.Errors;
 import ru.it_spectrum.ai.loki.mcp.error.LokiOperationException;
@@ -45,6 +49,7 @@ public class CountService {
             Duration.ofHours(12), Duration.ofDays(1));
     private final ConnectionRegistry registry;
     private final LokiHttpClient client;
+    private final DirectoryLogReader directoryReader;
     private final Clock clock;
 
     @Autowired
@@ -55,6 +60,7 @@ public class CountService {
     public CountService(ConnectionRegistry registry, LokiHttpClient client, Clock clock) {
         this.registry = registry;
         this.client = client;
+        this.directoryReader = new DirectoryLogReader();
         this.clock = clock;
     }
 
@@ -77,6 +83,9 @@ public class CountService {
         }
         if (timeLabel != null && !timeLabel.matches("[a-zA-Z_][a-zA-Z0-9_]*")) {
             throw Errors.invalid("groupBy must be a label name, \"time\", or \"<label>,time\".");
+        }
+        if (definition.source() instanceof DirectorySource) {
+            return countDirectory(definition, query, range, zone, where, groupBy, grouping, timeLabel, stepText);
         }
         if (groupBy == null || groupBy.isBlank()) {
             long total = sum(vector(client.queryInstant(connection, countExpression(query, range.duration(), null), range.end())));
@@ -107,6 +116,84 @@ public class CountService {
         }
         if (rows.size() > DEFAULT_GROUP_LIMIT) text.append("\n  (+").append(rows.size() - DEFAULT_GROUP_LIMIT).append(" more values)");
         return text.toString();
+    }
+
+    private String countDirectory(ConnectionDefinition definition, String query, QueryTime.Range range, ZoneId zone,
+                                  String where, String groupBy, String grouping, String timeLabel, String stepText) {
+        int timeoutMs = definition.limits().requestTimeoutMs();
+        int budget = definition.limits().maxResponseBytes() - ENVELOPE_BYTES;
+        if (groupBy == null || groupBy.isBlank()) {
+            DirectoryCount result = directoryReader.count(definition, query, range.start(), range.end(),
+                    null, null, null, null, timeoutMs);
+            return countLead(result.total(), where, result.scanLimited(), result.scanNote());
+        }
+        if (grouping.equals("time") || timeLabel != null) {
+            Duration step = bucketStep(stepText, range.duration());
+            if (range.duration().dividedBy(step) > MAX_TIME_BUCKETS - 2) {
+                throw Errors.invalid("step creates too many buckets; use a larger step or a shorter window.");
+            }
+            long seconds = step.toSeconds();
+            Instant first = Instant.ofEpochSecond(Math.floorDiv(range.start().getEpochSecond(), seconds)
+                    * seconds + seconds);
+            long endSecond = range.end().getEpochSecond() + (range.end().getNano() > 0 ? 1 : 0);
+            Instant last = Instant.ofEpochSecond(Math.floorDiv(endSecond + seconds - 1, seconds) * seconds);
+            if (!first.isBefore(last)) last = first.plus(step);
+
+            DirectoryCount result = directoryReader.count(definition, query, first.minus(step), last,
+                    timeLabel, seconds, first.getEpochSecond(), last.getEpochSecond(), timeoutMs);
+            String bucketWhere = query.strip() + " in " + window(new QueryTime.Range(first.minus(step), last), zone)
+                    + " (" + definition.name() + ")";
+            if (timeLabel == null) {
+                var rows = new ArrayList<BucketRow>();
+                for (var bucket : result.byTime().entrySet()) {
+                    rows.add(new BucketRow(bucket.getKey(), null, bucket.getValue()));
+                }
+                return renderBuckets(result.total(), bucketWhere, step, zone, null, rows, 0, budget,
+                        result.scanLimited(), result.scanNote());
+            }
+            var ranked = new ArrayList<>(result.byLabelAndTime().entrySet());
+            ranked.sort(Comparator.<Map.Entry<String, TreeMap<Long, Long>>>comparingLong(
+                    entry -> entry.getValue().values().stream().mapToLong(Long::longValue).sum())
+                    .reversed().thenComparing(Map.Entry::getKey));
+            var rows = new ArrayList<BucketRow>();
+            for (int i = 0; i < Math.min(DEFAULT_GROUP_LIMIT, ranked.size()); i++) {
+                var group = ranked.get(i);
+                for (var count : group.getValue().entrySet()) {
+                    rows.add(new BucketRow(count.getKey(), group.getKey(), count.getValue()));
+                }
+            }
+            rows.sort(Comparator.comparingLong(BucketRow::evaluationSecond).thenComparing(BucketRow::label));
+            return renderBuckets(result.total(), bucketWhere, step, zone, timeLabel, rows,
+                    Math.max(0, ranked.size() - DEFAULT_GROUP_LIMIT), budget,
+                    result.scanLimited(), result.scanNote());
+        }
+        String label = groupBy.strip();
+        if (!label.matches("[a-zA-Z_][a-zA-Z0-9_]*")) {
+            throw Errors.invalid("groupBy must be a label name or \"time\".");
+        }
+        DirectoryCount result = directoryReader.count(definition, query, range.start(), range.end(),
+                label, null, null, null, timeoutMs);
+        var rows = new ArrayList<>(result.byLabel().entrySet());
+        rows.sort(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()));
+        var text = new StringBuilder(countLead(result.total(), where, result.scanLimited(), result.scanNote()));
+        if (rows.isEmpty()) return text.toString();
+        text.append("\nBy ").append(label).append(':');
+        int width = Math.max(6, rows.stream().mapToInt(row -> row.getKey().length()).max().orElse(1));
+        for (int i = 0; i < Math.min(DEFAULT_GROUP_LIMIT, rows.size()); i++) {
+            var row = rows.get(i);
+            text.append("\n  ").append(String.format("%-" + width + "s  %d",
+                    row.getKey().isEmpty() ? "(none)" : row.getKey(), row.getValue()));
+        }
+        if (rows.size() > DEFAULT_GROUP_LIMIT) {
+            text.append("\n  (+").append(rows.size() - DEFAULT_GROUP_LIMIT).append(" more values)");
+        }
+        return text.toString();
+    }
+
+    private static String countLead(long total, String where, boolean scanLimited, String scanNote) {
+        if (!scanLimited) return total + " lines match " + where + ".";
+        String note = scanNote == null ? "Scan stopped early." : scanNote;
+        return "Incomplete count (" + note + ") At least " + total + " lines match " + where + ".";
     }
 
     static String countExpression(String query, Duration range, String by) {
@@ -174,7 +261,7 @@ public class CountService {
         for (var bucket : counts.entrySet()) {
             rows.add(new BucketRow(bucket.getKey(), null, bucket.getValue()));
         }
-        return renderBuckets(total, where, step, zone, null, rows, 0, budget);
+        return renderBuckets(total, where, step, zone, null, rows, 0, budget, false, null);
     }
 
     private String groupedBuckets(String query, String connection, ZoneId zone,
@@ -208,12 +295,13 @@ public class CountService {
         String where = query.strip() + " in " + window(new QueryTime.Range(first.minus(step), last), zone)
                 + " (" + connection + ")";
         return renderBuckets(total, where, step, zone, label, rows,
-                Math.max(0, ranked.size() - DEFAULT_GROUP_LIMIT), budget);
+                Math.max(0, ranked.size() - DEFAULT_GROUP_LIMIT), budget, false, null);
     }
 
     private static String renderBuckets(long total, String where, Duration step, ZoneId zone, String label,
-                                        List<BucketRow> rows, int hiddenValues, int budget) {
-        String header = total + " lines match " + where + ".\nBy "
+                                        List<BucketRow> rows, int hiddenValues, int budget,
+                                        boolean scanLimited, String scanNote) {
+        String header = countLead(total, where, scanLimited, scanNote) + "\nBy "
                 + (label == null ? "time" : label + " and time") + " (" + QueryTime.lokiDuration(step)
                 + " buckets, bucket start" + (hiddenValues > 0 ? ", top 50 values" : "") + "):";
         int shown = Math.min(rows.size(), MAX_BUCKET_ROWS);

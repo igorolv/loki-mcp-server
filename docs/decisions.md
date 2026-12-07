@@ -100,6 +100,12 @@ The user chose one eager `LogEvent` → `NormalizedLogEvent` → writer path for
 
 In an OpenCode session a request to export logs by incident first produced raw files, and only a second instruction produced the wanted Spring Boot layout. The user chose one per-connection default in `connections.json`: `exportFormat`, the template text itself, not a name. `exportLogs` renders it when the call omits `format`; an explicit `format="raw"` or inline template overrides it; with no `exportFormat` the result stays raw. Named export layouts remain removed: there is no name space, no second section in the format file, and no new tool. Like `formatFile`, `serviceLabels` and `timezone`, the default is operator rendering configuration and `listConnections` does not show it; the export report says `format connection default` or `raw` or `template`. Templates are compiled at startup, so an invalid configured default fails startup rather than a tool call. The model only needs to know that omitting `format` uses the connection default, which the tool description and server instructions state.
 
+## Local directory connections (2026-12-08)
+
+To investigate legacy Java/WebLogic applications without running Alloy, Loki or Docker, the user added a `"type": "directory"` connection mode alongside the default `"loki"` HTTP mode. Each directory connection defines `directory` and an ordered list of `files` rules (`glob`, `charset`, and `records` with `startPattern` plus `epochMillis`, `isoOffset` or `pattern` timestamp extraction). Framing and timestamp extraction belong to the directory source; `formatFile` continues to handle local rendering of assembled `LogEvent` records.
+
+Directory connections keep the same five MCP tools and accept an explicit LogQL subset: stream selectors on `file` (`=`, `!=`, `=~`, `!~`) and line filters (`|=`, `!=`, `|~`, `!~`), rejecting unsupported stages with `INVALID_ARGUMENT`. Reads open files read-only for the call duration, snapshot file size for live-append safety, scan backwards in chunks for `order="newest"`, and enforce `maxScanBytes`, `maxEventBytes` and `requestTimeoutMs`. Early stops due to scan limits or concurrent file changes are reported explicitly in `queryLogs`, `countLogs` (`Incomplete count`) and `exportLogs`. Real Loki connections retain their existing semantics unchanged.
+
 ## Open items
 
 - Measure the five-tool flow on representative investigations with the intended small model. Compare answer quality, calls, latency and text volume to the older summary flow before adding any interpretation again.

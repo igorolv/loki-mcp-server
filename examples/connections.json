@@ -48,6 +48,89 @@
       "limits": {
         "maxEntries": 500
       }
+    },
+    "sskv-local": {
+      "type": "directory",
+      "description": "Local JDeveloper WebLogic logs",
+      "hint": "Local directory logs. Use discoverLogs to list files, then query with {file=\"DefaultServer.log\"} |= \"Exception\" or {file=\"DefaultServer-diagnostic.log\"} |= \"ERROR\".",
+      "timezone": "Europe/Moscow",
+      "directory": "${SSKV_LOCAL_LOGS_DIR}",
+      "serviceLabels": [
+        "file"
+      ],
+      "formatFile": "weblogic-formats.json",
+      "files": [
+        {
+          "glob": "DefaultServer.log*",
+          "charset": "windows-1251",
+          "records": [
+            {
+              "startPattern": "^####<[^>]+>.*<(?<epochMs>\\d{13})>\\s+<",
+              "timestampType": "epochMillis",
+              "timestampGroup": "epochMs"
+            }
+          ]
+        },
+        {
+          "glob": "DefaultServer-diagnostic.log*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^\\[(?<ts>\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}[+-]\\d{2}:\\d{2})\\]\\s+\\[",
+              "timestampType": "isoOffset",
+              "timestampGroup": "ts"
+            }
+          ]
+        }
+      ]
+    },
+    "sskv-dev": {
+      "type": "directory",
+      "description": "Server WebLogic console (.out) and log files",
+      "hint": "Directory of WebLogic .out and .log files. Use discoverLogs to see available file names, then query with {file=~\"(?i).*\\.out.*\"} |= \"Exception\".",
+      "timezone": "Europe/Moscow",
+      "directory": "${SSKV_DEV_LOGS_DIR}",
+      "serviceLabels": [
+        "file"
+      ],
+      "formatFile": "weblogic-formats.json",
+      "files": [
+        {
+          "glob": "*.out*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^(?<ts>\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})\\s+",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "yyyy-MM-dd HH:mm:ss"
+            },
+            {
+              "startPattern": "^<(?<ts>\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2} GMT[+-]\\d{2}:\\d{2})>\\s+<",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "dd.MM.yyyy HH:mm:ss O"
+            },
+            {
+              "startPattern": "^(?<ts>\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2}):\\s+",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "dd.MM.yyyy HH:mm:ss"
+            }
+          ]
+        },
+        {
+          "glob": "*.log*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^####<[^>]+>.*<(?<epochMs>\\d{13})>\\s+<",
+              "timestampType": "epochMillis",
+              "timestampGroup": "epochMs"
+            }
+          ]
+        }
+      ]
     }
   }
 }

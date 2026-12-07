@@ -68,7 +68,7 @@ public class ExportService {
     ExportService(ConnectionRegistry registry, LokiHttpClient client, ExportRoots roots, Clock clock,
                   LongSupplier nanoTime) {
         this.registry = registry;
-        this.reader = new LogEventReader(client);
+        this.reader = new LogEventReader(client, nanoTime);
         this.roots = roots;
         this.clock = clock;
         this.nanoTime = nanoTime;
@@ -246,9 +246,9 @@ public class ExportService {
                         stopAtDeadline();
                         return;
                     }
-                    List<LogEvent> events;
+                    LogEventReader.Page pageResult;
                     try {
-                        events = reader.readPage(definition.name(), query, cursor, window.end(), page,
+                        pageResult = reader.readPage(definition, query, cursor, window.end(), page,
                                 LokiHttpClient.Direction.FORWARD, timeoutMs,
                                 "This is a metric expression; exportLogs writes log lines. Pass a log query.");
                     } catch (LokiOperationException tooLarge) {
@@ -256,6 +256,7 @@ public class ExportService {
                         page = Math.max(1, page / 4);
                         continue;
                     }
+                    List<LogEvent> events = pageResult.events();
                     int written = 0;
                     long pageBytes = 0;
                     for (var event : events) {
@@ -268,6 +269,13 @@ public class ExportService {
                                     ? limits.maxExportLines() + " lines)." : megabytes(limits.maxExportBytes()) + " MB).");
                             return;
                         }
+                    }
+                    if (pageResult.scanLimited()) {
+                        if (lines == 0) {
+                            throw Errors.failure(ErrorCode.OPERATION_TIMEOUT, pageResult.scanNote());
+                        }
+                        stopped = pageResult.scanNote();
+                        return;
                     }
                     if (events.size() < page) return;
                     long newest = events.getLast().nanos();

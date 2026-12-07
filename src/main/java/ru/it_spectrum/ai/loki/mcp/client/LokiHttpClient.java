@@ -4,6 +4,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionDefinition;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionRegistry;
+import ru.it_spectrum.ai.loki.mcp.connection.LokiSource;
+import ru.it_spectrum.ai.loki.mcp.error.Errors;
 import ru.it_spectrum.ai.loki.mcp.error.LokiOperationException;
 
 import java.math.BigDecimal;
@@ -124,6 +126,9 @@ public final class LokiHttpClient implements AutoCloseable {
     }
 
     private byte[] send(ConnectionDefinition connection, String path, List<Param> params, int timeoutMs) {
+        if (!(connection.source() instanceof LokiSource)) {
+            throw Errors.invalid("This operation requires a Loki HTTP connection.");
+        }
         CompletableFuture<HttpResponse<byte[]>> pending = null;
         var subscriber = new AtomicReference<LimitedBodySubscriber>();
         try {

@@ -1,0 +1,21 @@
+{
+  "framePattern": "^\\s+at\\s+.+$",
+  "formats": [
+    {
+      "id": "weblogic-server",
+      "pattern": "^####<[^>]+>\\s+<(?<level>[^>]+)>\\s+<(?<logger>[^>]+)>.*<\\d{13}>\\s+<(?<code>[^>]*)>\\s+<(?<message>.*?)(?:>\\s*)?$"
+    },
+    {
+      "id": "oracle-odl",
+      "pattern": "^\\[[^\\]]+\\]\\s+\\[[^\\]]*\\]\\s+\\[(?<level>[^\\]]+)\\]\\s+\\[(?<code>[^\\]]*)\\]\\s+\\[(?<logger>[^\\]]*)\\](?:\\s+\\[(?:[^\\[\\]]|\\[[^\\]]*\\])*\\])*\\s+(?<message>.*?)(?:\\[\\[)?$"
+    },
+    {
+      "id": "weblogic-console",
+      "pattern": "^<[^>]+>\\s+<(?<level>[^>]+)>\\s+<(?<logger>[^>]+)>\\s+<(?<code>[^>]*)>\\s+<(?<message>.*?)(?:>\\s*)?$"
+    },
+    {
+      "id": "jul-console",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+(?<user>\\S+)\\s+(?<session>\\S+)\\s+(?<level>SEVERE|WARNING|INFO|CONFIG|FINE|FINER|FINEST|ERROR|WARN|DEBUG|TRACE)\\s+(?<logger>\\S+)\\s+(?<message>.*)$"
+    }
+  ]
+}

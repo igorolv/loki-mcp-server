@@ -8,6 +8,7 @@ import org.springframework.context.annotation.Configuration;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionRegistry;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionsLoader;
 import ru.it_spectrum.ai.loki.mcp.connection.ExportRoots;
+import ru.it_spectrum.ai.loki.mcp.connection.LokiSource;
 import ru.it_spectrum.ai.loki.mcp.error.Errors;
 
 import java.nio.file.Path;
@@ -30,9 +31,11 @@ public class ConnectionsConfig {
     @Bean
     ConnectionRegistry connectionRegistry(ConnectionsLoader.Config config) {
         var registry = new ConnectionRegistry(config.connections());
-        // Names, timezone and auth type only: URLs, credentials and tenants stay out of the log.
+        // Names, timezone and source/auth type only: URLs, directories, credentials and tenants stay out of the log.
         log.info("Configured connections: {}", registry.list().stream()
-                .map(c -> c.name() + " (" + c.timezone() + ", auth " + c.auth().type() + ")").collect(Collectors.joining(", ")));
+                .map(c -> c.name() + " (" + c.timezone() + ", "
+                        + (c.source() instanceof LokiSource loki ? "auth " + loki.auth().type() : "directory") + ")")
+                .collect(Collectors.joining(", ")));
         return registry;
     }
 

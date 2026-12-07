@@ -68,10 +68,11 @@ public class QueryService {
             throw Errors.invalid("limit must be between 1 and " + definition.limits().maxEntries() + " for this connection.");
         }
         boolean canLookAhead = usedLimit < definition.limits().maxEntries();
-        var fetched = reader.readPage(connection, query, range.start(), range.end(),
+        var page = reader.readPage(definition, query, range.start(), range.end(),
                 usedLimit + (canLookAhead ? 1 : 0),
                 oldestFirst ? LokiHttpClient.Direction.FORWARD : LokiHttpClient.Direction.BACKWARD, null,
                 "This is a metric expression; queryLogs reads log lines. Use countLogs to count them.");
+        var fetched = page.events();
         boolean hasMore = fetched.size() > usedLimit;
         var events = hasMore ? new ArrayList<>(oldestFirst
                 ? fetched.subList(0, usedLimit) : fetched.subList(1, fetched.size())) : fetched;
@@ -79,12 +80,16 @@ public class QueryService {
         ZoneId zone = definition.timezone();
         var rows = pageRows(events, definition, Boolean.TRUE.equals(raw));
         String header = query.strip() + " — " + connection + ", " + window(range, zone) + ", "
-                + (events.isEmpty() ? "no matching lines." : atLimit
+                + (events.isEmpty()
+                ? (page.scanLimited() ? "no matching lines in scanned part (scan stopped early)." : "no matching lines.")
+                : atLimit
                 ? requestedOrder + " " + events.size() + " lines ("
                 + (hasMore ? "more exist" : "more may exist") + "):"
+                : page.scanLimited()
+                ? requestedOrder + " " + events.size() + " lines (scan stopped early):"
                 : "all " + events.size() + " lines:");
         return renderPage(header, rows, events.size(), atLimit, oldestFirst, zone,
-                definition.limits().maxResponseBytes() - ENVELOPE_BYTES);
+                definition.limits().maxResponseBytes() - ENVELOPE_BYTES, page.scanLimited(), page.scanNote());
     }
 
     private static List<PageRow> pageRows(List<LogEvent> events, ConnectionDefinition definition, boolean raw) {
@@ -127,11 +132,12 @@ public class QueryService {
     }
 
     private static String renderPage(String header, List<PageRow> rows, int fetched, boolean atLimit,
-                                     boolean oldestFirst, ZoneId zone, int budget) {
+                                     boolean oldestFirst, ZoneId zone, int budget,
+                                     boolean scanLimited, String scanNote) {
         var shown = new ArrayList<>(rows);
         while (true) {
             int count = shown.stream().mapToInt(PageRow::lines).sum();
-            String footer = pageFooter(shown, fetched, count, atLimit, oldestFirst, zone);
+            String footer = pageFooter(shown, fetched, count, atLimit, oldestFirst, zone, scanLimited, scanNote);
             String result = assemble(header, shown.stream().map(PageRow::text).toList(), footer);
             if (bytes(result) <= budget && (count > 0 || fetched == 0)) return result;
             if (shown.isEmpty()) {
@@ -149,13 +155,17 @@ public class QueryService {
     }
 
     private static String pageFooter(List<PageRow> shownRows, int fetched, int shown, boolean atLimit,
-                                     boolean oldestFirst, ZoneId zone) {
+                                     boolean oldestFirst, ZoneId zone, boolean scanLimited, String scanNote) {
         if (fetched == 0) {
+            if (scanLimited && scanNote != null) return scanNote;
             return "Try a wider window, inspect labels with discoverLogs, or simplify the LogQL filter.";
         }
         if (shown == 0) return "";
-        if (!atLimit && shown == fetched) return "Shown all " + shown + " matching lines.";
+        if (!atLimit && shown == fetched && !scanLimited) return "Shown all " + shown + " matching lines.";
         var footer = new StringBuilder();
+        if (scanLimited && scanNote != null) {
+            footer.append(scanNote).append(' ');
+        }
         if (shown < fetched) {
             footer.append("Output limit reached: showing ").append(shown)
                     .append(oldestFirst ? " oldest of " : " newest of ")

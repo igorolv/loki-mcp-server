@@ -71,13 +71,20 @@ class ConnectionsTest {
             case "LOKI_DEV_URL", "LOKI_TST_URL", "LOKI_URL" -> "http://localhost:3100";
             case "LOKI_TOKEN" -> "sample-token";
             case "LOKI_TENANT" -> "sample-tenant";
+            case "SSKV_LOCAL_LOGS_DIR", "SSKV_DEV_LOGS_DIR" -> directory.toString();
             default -> null;
         });
-        assertEquals(4, config.connections().size());
+        assertEquals(6, config.connections().size());
         var dev = config.connections().stream().filter(connection -> connection.name().equals("dev")).findFirst().orElseThrow();
         assertEquals(2, dev.formats().size());
         assertEquals(3, dev.jsonFormats().size());
         assertNotNull(dev.framePattern());
+        var sskvLocal = config.connections().stream().filter(c -> c.name().equals("sskv-local")).findFirst().orElseThrow();
+        var sskvDev = config.connections().stream().filter(c -> c.name().equals("sskv-dev")).findFirst().orElseThrow();
+        assertInstanceOf(DirectorySource.class, sskvLocal.source());
+        assertInstanceOf(DirectorySource.class, sskvDev.source());
+        assertEquals(4, sskvLocal.formats().size());
+        assertEquals(4, sskvDev.formats().size());
     }
 
     @Test

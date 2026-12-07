@@ -28,7 +28,18 @@ url is an absolute HTTP/HTTPS URL and may include a path prefix. URL user info, 
 {"type":"BEARER","token":"${LOKI_TOKEN}"}
 ~~~
 
-tenant, when set, is sent as X-Scope-OrgID. ${VARIABLE} substitution is supported in url, credentials, tenant, formatFile and exportRoots; exportFormat is literal. It happens once without shell evaluation; an unset or malformed variable stops startup. Do not commit real credentials or internal addresses.
+tenant, when set, is sent as X-Scope-OrgID. ${VARIABLE} substitution is supported in url, credentials, tenant, directory, formatFile and exportRoots; exportFormat is literal. It happens once without shell evaluation; an unset or malformed variable stops startup. Do not commit real credentials or internal addresses.
+
+## Directory connections
+
+A connection may set `"type": "directory"` (default is `"loki"`) to read local log files directly without Loki or Docker. It uses `directory` and `files` instead of `url`, `auth` and `tenant`. The directory path stays out of diagnostics and `listConnections`.
+
+Each entry in `files` defines:
+- `glob`: filename glob within `directory` (no path separators or `..`, e.g. `"DefaultServer.log*"` or `"*.out*"`).
+- `charset`: optional character set name (defaults to `UTF-8`, e.g. `"windows-1251"`).
+- `records`: ordered list of record-start rules; the first match starts a new event and lines between matches stay in the same multiline event (including stack traces). Each rule sets `startPattern` (Java regex), `timestampType` (`"epochMillis"`, `"isoOffset"`, or `"pattern"`), `timestampGroup` (named group in `startPattern`), and `timestampPattern` (required only for `"pattern"`, parsed with `Locale.ROOT` and the connection timezone when no offset is present).
+
+Directory connections support the five MCP tools with a LogQL subset: a stream selector on `file` (`=`, `!=`, `=~`, `!~`) and optional line filters (`|=`, `!=`, `|~`, `!~`). Unsupported LogQL stages (`| json`, `| logfmt`, `| line_format`, `or`, metric queries) return `INVALID_ARGUMENT`. When scanning stops early due to `maxScanBytes`, `requestTimeoutMs`, or concurrent file truncation/rotation, `queryLogs`, `countLogs` and `exportLogs` state this explicitly.
 
 ## Export roots
 
@@ -83,5 +94,7 @@ All fields in a connection's limits object are optional:
 | maxExportLines | 500000 | Export stop after this many lines |
 | maxExportBytes | 268435456 | Export stop after this many bytes |
 | maxExportDurationMs | 25000 | Total exportLogs duration; a request uses only the remaining time |
+| maxScanBytes | 67108864 | Maximum bytes scanned per directory request (64 MiB) |
+| maxEventBytes | 524288 | Maximum size of one multiline directory event (512 KiB) |
 
 Every limit must be a positive integer; maxResponseBytes must be at least 1024. The tool text budget reserves 512 bytes of maxResponseBytes for the JSON-RPC envelope. A file over 1 MiB, duplicate keys, unknown fields, wrong types or invalid values stop startup. The error is a safe CONFIGURATION_ERROR without source text. The [example connection file](../examples/connections.json) shows several stands.
