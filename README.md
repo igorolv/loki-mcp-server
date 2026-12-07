@@ -41,13 +41,30 @@ claude mcp add --scope user loki -- java -jar /path/to/loki-mcp-server.jar
 
 ### Docker
 
-The image is published to GHCR with every release. Mount the directory holding connections.json at /data; the server also writes its logs and default exports there:
+The image is published to GHCR with every release. Put `connections.json` in `~/.loki-mcp-server` on the host before running the container.
 
 ~~~bash
-docker run -i --rm -v ~/.loki-mcp-server:/data ghcr.io/igorolv/loki-mcp-server:latest
+docker run -i --rm -v "${HOME}/.loki-mcp-server:/data" ghcr.io/igorolv/loki-mcp-server:latest
 ~~~
 
-The same command is what an MCP client should launch; -i keeps stdin open for the stdio transport. Loki URLs in connections.json must be reachable from inside the container: use the Loki host name rather than localhost, or add --network host on Linux. An exportLogs directory outside /data is a path inside the container, so mount it as well. To build the image locally: docker build -t loki-mcp-server .
+To build and run the local image from this checkout, use Docker Compose 2.24 or newer.
+
+~~~bash
+docker compose build
+docker compose run --rm -T loki-mcp-server
+~~~
+
+Compose mounts `~/.loki-mcp-server` at `/data`. Set `LOKI_MCP_HOST_DATA_DIR` to use another host directory. If `connections.json` references environment variables, put them in a local `.env` file next to `compose.yaml`. With `docker run`, pass `--env-file /path/to/loki.env` or `-e VARIABLE` before the image name.
+
+An MCP client can launch either command. Keep `-i` for `docker run` and `-T` for Compose so the client exchanges JSON-RPC over stdio without a pseudo-terminal. For example, Codex can launch the local Compose service from any working directory with this configuration.
+
+~~~toml
+[mcp_servers.loki]
+command = "docker"
+args = ["compose", "-f", "C:/git/loki-mcp-server/compose.yaml", "run", "--rm", "-T", "loki-mcp-server"]
+~~~
+
+Loki URLs must be reachable from the container. For Loki on the Docker Desktop host, use `host.docker.internal` in place of `localhost`. Relative `formatFile` paths resolve from the directory containing `connections.json` inside the container. The host data directory must be writable by the container user (UID 10001). By default, `/data/logs` and `/data/exports` are the `logs` and `exports` subdirectories of that host directory. Other absolute export paths are container paths and need their own mounts to persist on the host.
 
 ## Connections
 

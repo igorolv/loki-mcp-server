@@ -6,3 +6,4 @@ build/
 connections.json
 !examples/connections.json
 __pycache__/
+.env

@@ -4,7 +4,7 @@ Read this before building, running tests, changing dependencies, changing a conf
 
 ## Stack and build
 
-The project targets Java 21, Gradle 9.3.1, Spring Boot 4.2.0-M2 and Spring AI 2.1.0-M1. Verify actual versions in `gradle/libs.versions.toml`; change dependencies through the version catalog. The Java package root is `ru.it_spectrum.ai.loki.mcp`. `bootJar` produces `build/libs/loki-mcp-server.jar`. Use the checked-in wrapper, never Maven or an arbitrary system Gradle. Do not bring Java 25 from the Redmine donor without a separate reason.
+The project targets Java 21, Gradle 9.3.1, Spring Boot 4.2.0 and Spring AI 2.1.0. Verify actual versions in `gradle/libs.versions.toml` and change dependencies through the version catalog. `bootJar` produces `build/libs/loki-mcp-server.jar`. Use the checked-in wrapper for builds.
 
 ```powershell
 .\gradlew.bat classes
@@ -19,6 +19,8 @@ java -jar build/libs/loki-mcp-server.jar
 On Linux/macOS use `./gradlew`. Check that a suitable JDK and Docker are installed before assuming they are available. This development machine has previously supplied Java 21 from `C:\Program Files\BellSoft\LibericaJDK-21`; the project does not hard-code that path.
 
 The jar waits for JSON-RPC on stdin. Keep stderr separate from stdout when an MCP client is attached. Logs go to stderr and `~/.loki-mcp-server/logs/loki-mcp-server.log`; `LOKI_MCP_DATA_DIR` changes the data directory. `LOKI_MCP_CONNECTIONS_FILE` changes the external connection file. The only `application.yml` defaults are local server settings and the MCP instructions; connection credentials and addresses remain external. See [connections-agent.md](connections-agent.md).
+
+The Dockerfile builds `bootJar` with Java 21 in a separate stage and runs it with Java 21 as UID 10001. `compose.yaml` builds the same image locally and bind-mounts the host data directory at `/data`. See [Docker](../README.md#docker) for launch commands. For packaging changes, build the image and verify MCP initialization and tool discovery through `docker compose run --rm -T`, using a test connection file in the mounted directory.
 
 ## Verification by risk
 

@@ -25,7 +25,7 @@ Dependencies flow from tools to services to the client, connection and parser la
 
 `spring.main.web-application-type: none` and `spring.ai.mcp.server.stdio: true` keep the server on stdio. stdout belongs to MCP JSON-RPC: never use `System.out`, a stdout appender or a startup banner. Own diagnostics go to stderr and a rolling file. The application must not open an HTTP listener.
 
-Use standard Spring AI mechanisms. Tools are `@Component` beans with `@McpTool` methods found by the annotation scanner; the SDK validates input against its schema. Tool methods return strings and signal failures with exceptions. `ToolCallDiagnostics` writes per-call diagnostics and sets the connection in MDC. `McpServerConfig` retains `immediateExecution(true)` while the Spring AI MCP SDK version drops concurrent stdio responses (java-sdk #686); re-evaluate that race before enabling concurrent execution. Server instructions live in `application.yml`.
+Use standard Spring AI mechanisms. Tools are `@Component` beans with `@McpTool` methods found by the annotation scanner. The SDK validates input against its schema. Tool methods return strings and signal failures with exceptions. `ToolCallDiagnostics` writes per-call diagnostics and sets the connection in MDC. `McpServerConfig` uses `immediateExecution(true)` to serialize stdio tool calls on the reader thread. Server instructions live in `application.yml`.
 
 The runtime only reads Loki through the fixed GET endpoints in [http-client.md](http-client.md). Do not add push, delete, management endpoints, an unrestricted `/config` dump or a Grafana proxy without a new decision. Loki 2.6.1 and 3.x are the compatibility baseline. An endpoint 404 does not establish that the connection as a whole is unavailable.
 

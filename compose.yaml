@@ -1,0 +1,15 @@
+services:
+  loki-mcp-server:
+    image: loki-mcp-server:local
+    build: .
+    stdin_open: true
+    tty: false
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - type: bind
+        source: ${LOKI_MCP_HOST_DATA_DIR:-${HOME:-${USERPROFILE}}/.loki-mcp-server}
+        target: /data
+        bind:
+          create_host_path: false

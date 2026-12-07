@@ -1,6 +1,6 @@
 [versions]
-spring-boot = "4.2.0-M2"
-spring-ai = "2.1.0-M1"
+spring-boot = "4.2.0"
+spring-ai = "2.1.0"
 testcontainers = "2.0.3"
 
 [plugins]

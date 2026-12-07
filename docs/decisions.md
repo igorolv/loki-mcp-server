@@ -14,7 +14,7 @@ The older summary compressed 171 large Java error lines into 35 groups and 7.8 K
 
 The user chose to follow Spring AI instead of replacing its behaviour: when a standard mechanism contradicts the current approach, the approach changes. With Spring AI 2.1.0-M1 (on Spring Boot 4.2.0-M2) tools are `@Component` beans with `@McpTool` methods found by the annotation scanner; the former wrapper that built tool specifications by hand is removed. The MCP SDK validates arguments against the input schema and answers `Tool (<name>) input validation failed: …`; the JVM locale is fixed to English so that such library messages stay English. Spring AI turns an exception from a tool into an error result with its message, followed on a second line by the message of its root cause; the server's exceptions carry `Error <CODE>: <text>`, so the model sees the code and, for now, the text twice. The user accepted this standard text, including the messages of unexpected exceptions, which the wrapper used to replace with INTERNAL_ERROR. The services enforce the response budget; there is no second size check after them. A Spring aspect writes the per-call diagnostic line and sets the connection in the MDC.
 
-`immediateExecution(true)` stays although stdio defaults to offloading tool calls: MCP SDK 2.0.0 and 2.0.1 drop responses of concurrent tool calls on stdio (java-sdk #686, fixed upstream in 2bb1481). Calls therefore run one at a time on the stdio reader thread, and a long call delays every later message, including pings and cancellations.
+`immediateExecution(true)` was introduced because MCP SDK 2.0.0 and 2.0.1 could drop responses to concurrent stdio calls (java-sdk #686). The server retains serialized execution on the stdio reader thread. A long call delays later messages, including pings and cancellations.
 
 ## Text contract
 
@@ -105,9 +105,8 @@ In an OpenCode session a request to export logs by incident first produced raw f
 - Measure the five-tool flow on representative investigations with the intended small model. Compare answer quality, calls, latency and text volume to the older summary flow before adding any interpretation again.
 - A CLI for human exports is deferred.
 - Grafana proxy transport and Explore links are deferred until a real stand requires them.
-- Docker packaging is deferred; the stdio jar is launched by a local MCP client.
 - A crowded single timestamp cannot be paged completely through Loki's simple time boundary; the tools report this limit.
-- Remove `immediateExecution(true)` once the MCP SDK brought by Spring AI contains the stdio fix for java-sdk #686 (the disabled concurrency test in jdbc-mcp-server is the reference check).
+- Before enabling concurrent stdio execution, verify that overlapping slow tool calls all receive responses.
 - Spring AI repeats the error text on a second line when an exception has no cause; take the fix when Spring AI changes it.
 - A single queryLogs or countLogs request can still occupy serialized stdio execution for up to requestTimeoutMs. Revisit that default with more representative latency measurements, not by increasing it to make broad counts succeed.
 - OpenCode 2.0.18 stalled on `loki.listConnections` in two new sessions on 2026-09-28; the calls were interrupted after about 80 and 26 seconds. The MCP process had initialized and registered five tools, but its diagnostics recorded neither invocation. A separate stdio call to the same jar on Java 25 returned `listConnections` in 26 ms. Closing and reopening the desktop window did not restart the OpenCode backend or its MCP child process; both kept their earlier PIDs. Investigate the OpenCode-to-MCP call path after a full backend restart if this recurs; these observations do not identify its exact failure point.
