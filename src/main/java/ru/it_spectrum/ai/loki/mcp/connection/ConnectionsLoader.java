@@ -278,6 +278,7 @@ public final class ConnectionsLoader {
             case "epochMillis" -> RecordRule.TimestampType.EPOCH_MILLIS;
             case "isoOffset" -> RecordRule.TimestampType.ISO_OFFSET;
             case "pattern" -> RecordRule.TimestampType.PATTERN;
+            case "ncsa" -> RecordRule.TimestampType.NCSA;
             default -> throw Errors.configuration();
         };
     }

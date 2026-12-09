@@ -112,6 +112,18 @@ class DirectoryLogReaderTest {
     }
 
     @Test
+    void parsesNcsaAccessTimestampWithRussianMonths() {
+        var rule = new RecordRule(Pattern.compile("^\\[(?<ts>[^\\]]+)\\]"),
+                RecordRule.TimestampType.NCSA, "ts", null);
+        assertEquals(Instant.parse("2026-06-19T06:28:55Z"),
+                rule.matchTimestamp("[19/июн/2026:09:28:55 +0300] request", MOSCOW));
+        assertEquals(Instant.parse("2026-10-19T08:28:55Z"),
+                rule.matchTimestamp("[19/окт/2026:11:28:55 +0300] request", MOSCOW));
+        assertEquals(Instant.parse("2026-06-19T06:28:55Z"),
+                rule.matchTimestamp("[19/Jun/2026:09:28:55 +0300] request", MOSCOW));
+    }
+
+    @Test
     void readsMixedOutFileWithBareStackTrace(@TempDir Path dir) throws Exception {
         String out = """
                 16.01.2026 09:37:39: Поиск банкрота по ИНН = 1504029723
