@@ -23,7 +23,11 @@ dependencies {
     implementation(libs.spring.ai.mcp.server)
     implementation(libs.sshd.core)
     implementation(libs.sshd.sftp)
+    runtimeOnly(libs.postgresql)
+    runtimeOnly(libs.ojdbc11)
+    runtimeOnly(libs.orai18n)
     testImplementation(libs.spring.boot.starter.test)
+    testImplementation(libs.h2)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

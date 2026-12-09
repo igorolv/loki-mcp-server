@@ -9,6 +9,18 @@
       "knownHosts": "${REMOTE_KNOWN_HOSTS}"
     }
   },
+  "jdbcTargets": {
+    "oracle-logs": {
+      "url": "${ORACLE_LOGS_JDBC_URL}",
+      "user": "${ORACLE_LOGS_JDBC_USER}",
+      "password": "${ORACLE_LOGS_JDBC_PASSWORD}"
+    },
+    "pg-logs": {
+      "url": "${PG_LOGS_JDBC_URL}",
+      "user": "${PG_LOGS_JDBC_USER}",
+      "password": "${PG_LOGS_JDBC_PASSWORD}"
+    }
+  },
   "connections": {
     "local": {
       "description": "Local test Loki",
@@ -267,6 +279,64 @@
           ]
         }
       ]
+    },
+    "db-debug-log": {
+      "type": "jdbc",
+      "jdbc": "oracle-logs",
+      "description": "Oracle DEBUG_LOG table (CLOB message + XMLTYPE metadata)",
+      "hint": "Database log table. Use discoverLogs for desc_name values or query with {} |= \"Exception\" in a narrow window.",
+      "timezone": "Europe/Moscow",
+      "sql": [
+        "SELECT dl.debug_log_id AS id,",
+        "       dl.dl_ts AS ts,",
+        "       dl.dl_desc AS desc_name,",
+        "       TO_CHAR(dl.user_session_id) AS session_id,",
+        "       dl.dl_clob AS clob_text,",
+        "       XMLSERIALIZE(CONTENT dl.dl_info AS CLOB) AS info_xml",
+        "FROM SSV.DEBUG_LOG dl"
+      ],
+      "timestamp": "ts",
+      "id": "id",
+      "labels": [
+        "desc_name",
+        "session_id"
+      ],
+      "fields": [
+        "clob_text",
+        "info_xml"
+      ],
+      "line": "{clob_text}\n{info_xml}",
+      "limits": {
+        "maxIntervalSeconds": 21600,
+        "maxScanRows": 50000
+      }
+    },
+    "db-ws-log": {
+      "type": "jdbc",
+      "jdbc": "pg-logs",
+      "description": "PostgreSQL web-service call log table",
+      "hint": "Filter by service or operation label; use exportLogs for full request/response payloads.",
+      "timezone": "Europe/Moscow",
+      "sql": [
+        "SELECT id,",
+        "       created_at AS ts,",
+        "       service_name AS service,",
+        "       operation_name AS operation,",
+        "       request_body AS request,",
+        "       response_body AS response",
+        "FROM app.web_service_log"
+      ],
+      "timestamp": "ts",
+      "id": "id",
+      "labels": [
+        "service",
+        "operation"
+      ],
+      "fields": [
+        "request",
+        "response"
+      ],
+      "line": "REQ: {request}\nRESP: {response}"
     }
   }
 }

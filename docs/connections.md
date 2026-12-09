@@ -88,6 +88,55 @@ Access is read-only SFTP: the server lists the directory, stats regular files an
 
 Get a fingerprint with `ssh-keyscan -t rsa <host> | ssh-keygen -lf -`, or run SSH once and copy the SHA256 value. The server deliberately accepts the legacy `ssh-rsa` host key type needed by older WebLogic hosts; `strict` and `tofu` still pin the host. `org.apache.sshd` logging is disabled by the server because it can contain hosts, paths and key material.
 
+## JDBC database connections
+
+A connection may set `"type": "jdbc"` to read log tables or views from Oracle or PostgreSQL through a read-only JDBC connection. Database targets are declared in the top-level `jdbcTargets` object; JDBC URLs, credentials, table names and SQL text stay out of `listConnections`, tool output and diagnostics.
+
+~~~json
+{
+  "jdbcTargets": {
+    "oracle-logs": {
+      "url": "${ORACLE_LOGS_JDBC_URL}",
+      "user": "${ORACLE_LOGS_JDBC_USER}",
+      "password": "${ORACLE_LOGS_JDBC_PASSWORD}"
+    }
+  },
+  "connections": {
+    "db-debug-log": {
+      "type": "jdbc",
+      "jdbc": "oracle-logs",
+      "description": "Application debug log table",
+      "timezone": "Europe/Moscow",
+      "sql": [
+        "SELECT dl.debug_log_id AS id, dl.dl_ts AS ts, dl.dl_desc AS desc_name,",
+        "       dl.dl_clob AS clob_text, XMLSERIALIZE(CONTENT dl.dl_info AS CLOB) AS info_xml",
+        "FROM SSV.DEBUG_LOG dl"
+      ],
+      "timestamp": "ts",
+      "id": "id",
+      "labels": ["desc_name"],
+      "fields": ["clob_text", "info_xml"],
+      "line": "{clob_text}\n{info_xml}"
+    }
+  }
+}
+~~~
+
+Target fields in `jdbcTargets`:
+- `url`, `user`, `password`: support `${VARIABLE}` substitution; never commit plaintext passwords.
+- `dialect`: optional (`"oracle"` or `"postgresql"`); inferred automatically from `jdbc:oracle:` or `jdbc:postgresql:`.
+
+Connection fields for `"type": "jdbc"`:
+- `jdbc`: name of an entry in `jdbcTargets`.
+- `sql`: one read-only `SELECT` (or `WITH ... SELECT`) query as a string or array of strings joined by newlines. Avoid `ORDER BY`, `DISTINCT`, `GROUP BY` or `ROWNUM` inside `sql` so the database optimizer can push time and label predicates down. Semicolons, comments and DML/DDL keywords are rejected at startup.
+- `timestamp`: column alias in `sql` holding the event timestamp (evaluated in the connection `timezone`).
+- `id`: optional tie-breaker column alias for deterministic ordering and paging.
+- `labels`: optional list of up to 32 column aliases exposed as LogQL labels for selectors, `discoverLogs` and `countLogs` `groupBy`.
+- `fields`: 1 to 32 text/CLOB column aliases that form the event body, are searched by `|=` / `!=` in SQL, and are exposed as structured metadata for `exportFormat`.
+- `line`: optional template combining `{field}` placeholders (escape literal braces as `{{` / `}}`). When omitted, non-empty `fields` are joined with newlines.
+
+JDBC connections support the five MCP tools with the same LogQL subset as directory connections, plus an empty selector `{}` when no label filter is needed. Exact label filters (`=`, `!=`) and substring line filters (`|=`, `!=`) are pushed into parameterized SQL (`DBMS_LOB.INSTR` on Oracle, `POSITION(... IN CAST(... AS TEXT))` on PostgreSQL); regex filters (`=~`, `!~`, `|~`, `!~`) run streaming in Java bounded by `maxScanRows` and `requestTimeoutMs`. CLOB and text values are truncated at `maxEventBytes`. One read-only JDBC connection serves a tool call; `exportLogs` reuses it across pages.
+
 ## Export roots
 
 Without exportRoots, exportLogs accepts any absolute directory that the server process can write into. Omitting the tool's directory argument writes under <data dir>/exports, where the data dir defaults to ~/.loki-mcp-server and LOKI_MCP_DATA_DIR can change it. A relative directory argument resolves under that default directory. Directories are created on first export; a path or permission failure is returned as a tool error. Existing files are never overwritten.
@@ -142,6 +191,7 @@ All fields in a connection's limits object are optional:
 | maxExportBytes | 268435456 | Export stop after this many bytes |
 | maxExportDurationMs | 25000 | Total exportLogs duration; a request uses only the remaining time |
 | maxScanBytes | 67108864 | Maximum bytes scanned per directory request, local or SSH (64 MiB) |
-| maxEventBytes | 524288 | Maximum size of one multiline directory event (512 KiB) |
+| maxEventBytes | 524288 | Maximum size of one multiline directory or JDBC event (512 KiB) |
+| maxScanRows | 100000 | Maximum rows scanned in Java when a JDBC query uses regex filters or time-bucket counts |
 
 Every limit must be a positive integer; maxResponseBytes must be at least 1024. The tool text budget reserves 512 bytes of maxResponseBytes for the JSON-RPC envelope. A file over 1 MiB, duplicate keys, unknown fields, wrong types or invalid values stop startup. The error is a safe CONFIGURATION_ERROR without source text. The [example connection file](../examples/connections.json) shows several stands.

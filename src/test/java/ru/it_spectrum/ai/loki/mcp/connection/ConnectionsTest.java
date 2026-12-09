@@ -77,9 +77,13 @@ class ConnectionsTest {
             case "REMOTE_SSH_PASSWORD" -> "sample-password";
             case "REMOTE_KNOWN_HOSTS" -> directory.resolve("known_hosts").toString();
             case "REMOTE_SERVERS_DIR" -> "/opt/app/servers";
+            case "ORACLE_LOGS_JDBC_URL" -> "jdbc:oracle:thin:@//db.example:1521/orcl";
+            case "ORACLE_LOGS_JDBC_USER", "PG_LOGS_JDBC_USER" -> "reader";
+            case "ORACLE_LOGS_JDBC_PASSWORD", "PG_LOGS_JDBC_PASSWORD" -> "sample-password";
+            case "PG_LOGS_JDBC_URL" -> "jdbc:postgresql://db.example:5432/logs";
             default -> null;
         });
-        assertEquals(8, config.connections().size());
+        assertEquals(10, config.connections().size());
         var dev = config.connections().stream().filter(connection -> connection.name().equals("dev")).findFirst().orElseThrow();
         assertEquals(2, dev.formats().size());
         assertEquals(3, dev.jsonFormats().size());
@@ -88,6 +92,12 @@ class ConnectionsTest {
         var sskvDev = config.connections().stream().filter(c -> c.name().equals("sskv-dev")).findFirst().orElseThrow();
         assertInstanceOf(DirectorySource.class, sskvLocal.source());
         assertInstanceOf(DirectorySource.class, sskvDev.source());
+        var dbDebug = config.connections().stream().filter(c -> c.name().equals("db-debug-log")).findFirst().orElseThrow();
+        var dbWs = config.connections().stream().filter(c -> c.name().equals("db-ws-log")).findFirst().orElseThrow();
+        assertInstanceOf(JdbcSource.class, dbDebug.source());
+        assertInstanceOf(JdbcSource.class, dbWs.source());
+        assertEquals(JdbcDialect.ORACLE, ((JdbcSource) dbDebug.source()).target().dialect());
+        assertEquals(JdbcDialect.POSTGRESQL, ((JdbcSource) dbWs.source()).target().dialect());
         assertEquals(4, sskvLocal.formats().size());
         assertEquals(4, sskvDev.formats().size());
         var remote = config.connections().stream().filter(c -> c.name().equals("remote-rtk")).findFirst().orElseThrow();

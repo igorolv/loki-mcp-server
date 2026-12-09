@@ -6,10 +6,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionRegistry;
+import ru.it_spectrum.ai.loki.mcp.connection.ConnectionSource;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionsLoader;
 import ru.it_spectrum.ai.loki.mcp.connection.DirectorySource;
 import ru.it_spectrum.ai.loki.mcp.connection.ExportRoots;
 import ru.it_spectrum.ai.loki.mcp.connection.HostKeyPolicy;
+import ru.it_spectrum.ai.loki.mcp.connection.JdbcSource;
 import ru.it_spectrum.ai.loki.mcp.connection.LokiSource;
 import ru.it_spectrum.ai.loki.mcp.connection.SshDirectory;
 import ru.it_spectrum.ai.loki.mcp.error.Errors;
@@ -36,12 +38,7 @@ public class ConnectionsConfig {
         var registry = new ConnectionRegistry(config.connections());
         // Names, timezone and source/auth type only: URLs, directories, credentials and tenants stay out of the log.
         log.info("Configured connections: {}", registry.list().stream()
-                .map(c -> c.name() + " (" + c.timezone() + ", " + (c.source() instanceof LokiSource loki
-                        ? "auth " + loki.auth().type()
-                        : c.source() instanceof DirectorySource directory
-                        && directory.location() instanceof SshDirectory ssh
-                        ? "ssh directory, host key " + ssh.target().hostKeyPolicy().name().toLowerCase()
-                        : "directory") + ")")
+                .map(c -> c.name() + " (" + c.timezone() + ", " + describeSource(c.source()) + ")")
                 .collect(Collectors.joining(", ")));
         for (var connection : registry.list()) {
             if (connection.source() instanceof DirectorySource directory
@@ -51,6 +48,17 @@ public class ConnectionsConfig {
             }
         }
         return registry;
+    }
+
+    private static String describeSource(ConnectionSource source) {
+        if (source instanceof LokiSource loki) return "auth " + loki.auth().type();
+        if (source instanceof DirectorySource directory) {
+            return directory.location() instanceof SshDirectory ssh
+                    ? "ssh directory, host key " + ssh.target().hostKeyPolicy().name().toLowerCase()
+                    : "directory";
+        }
+        if (source instanceof JdbcSource jdbc) return "jdbc " + jdbc.target().dialect().displayName();
+        return "unknown";
     }
 
     /**

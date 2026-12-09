@@ -5,6 +5,7 @@ import ru.it_spectrum.ai.loki.mcp.parser.LineFormat;
 import ru.it_spectrum.ai.loki.mcp.error.Errors;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -26,6 +27,7 @@ import java.util.regex.Pattern;
 public final class ConnectionsLoader {
     private static final int MAX_FILE_BYTES = 1024 * 1024;
     private static final int MAX_SSH_TARGETS = 64;
+    private static final int MAX_JDBC_TARGETS = 64;
     private static final int MAX_PATTERN_CHARS = 1000;
     private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)}");
     private static final JsonMapper MAPPER = JsonMapper.builder()
@@ -49,15 +51,16 @@ public final class ConnectionsLoader {
             var definitions = new ArrayList<ConnectionDefinition>();
             var loaded = new HashMap<Path, ParserFormats>();
             Map<String, SshTarget> sshTargets = loadSshTargets(path, config.sshTargets(), environment);
+            Map<String, JdbcTarget> jdbcTargets = loadJdbcTargets(config.jdbcTargets(), environment);
             for (var pair : config.connections().entrySet()) {
                 Entry entry = pair.getValue();
                 if (entry == null) throw Errors.configuration();
-                ConnectionSource source = loadSource(path, entry, sshTargets, environment);
+                ConnectionSource source = loadSource(path, entry, sshTargets, jdbcTargets, environment);
                 ParserFormats formats = entry.formatFile() == null ? new ParserFormats(List.of(), List.of(), null)
                         : loaded.computeIfAbsent(resolvePath(path, resolve(entry.formatFile(), environment)),
                         ConnectionsLoader::loadFormatFile);
                 Limits l = entry.limits() == null ? new Limits(null, null, null, null, null, null, null, null,
-                        null, null, null, null, null, null, null) : entry.limits();
+                        null, null, null, null, null, null, null, null) : entry.limits();
                 ConnectionLimits d = ConnectionLimits.DEFAULTS;
                 var limits = new ConnectionLimits(or(l.connectTimeoutMs(), d.connectTimeoutMs()),
                         or(l.requestTimeoutMs(), d.requestTimeoutMs()), or(l.maxHttpResponseBytes(), d.maxHttpResponseBytes()),
@@ -71,7 +74,8 @@ public final class ConnectionsLoader {
                         l.maxSeriesIntervalSeconds() == null ? d.maxSeriesIntervalSeconds() : l.maxSeriesIntervalSeconds(),
                         or(l.maxExportDurationMs(), d.maxExportDurationMs()),
                         l.maxScanBytes() == null ? d.maxScanBytes() : l.maxScanBytes(),
-                        or(l.maxEventBytes(), d.maxEventBytes()));
+                        or(l.maxEventBytes(), d.maxEventBytes()),
+                        or(l.maxScanRows(), d.maxScanRows()));
                 definitions.add(new ConnectionDefinition(pair.getKey(), entry.description(), entry.hint(),
                         source, ZoneId.of(entry.timezone() == null ? "UTC" : entry.timezone()), limits,
                         entry.serviceLabels() == null ? ConnectionDefinition.DEFAULT_SERVICE_LABELS : entry.serviceLabels(),
@@ -222,11 +226,48 @@ public final class ConnectionsLoader {
         };
     }
 
+    private static Map<String, JdbcTarget> loadJdbcTargets(Map<String, JdbcTargetEntry> entries,
+                                                           UnaryOperator<String> environment) {
+        if (entries == null) return Map.of();
+        if (entries.isEmpty() || entries.size() > MAX_JDBC_TARGETS) throw Errors.configuration();
+        var targets = new HashMap<String, JdbcTarget>();
+        for (var pair : entries.entrySet()) {
+            JdbcTargetEntry entry = pair.getValue();
+            if (!ConnectionDefinition.validName(pair.getKey()) || entry == null || entry.url() == null
+                    || entry.user() == null || entry.password() == null) {
+                throw Errors.configuration();
+            }
+            String url = resolve(entry.url(), environment);
+            JdbcDialect dialect = parseJdbcDialect(entry.dialect(), url);
+            targets.put(pair.getKey(), new JdbcTarget(url, resolve(entry.user(), environment),
+                    resolve(entry.password(), environment), dialect));
+        }
+        return Map.copyOf(targets);
+    }
+
+    private static JdbcDialect parseJdbcDialect(String value, String url) {
+        if (value == null) {
+            JdbcDialect inferred = JdbcDialect.fromUrl(url);
+            if (inferred == null) throw Errors.configuration();
+            return inferred;
+        }
+        return switch (value.toLowerCase(Locale.ROOT)) {
+            case "oracle" -> JdbcDialect.ORACLE;
+            case "postgresql", "postgres" -> JdbcDialect.POSTGRESQL;
+            default -> throw Errors.configuration();
+        };
+    }
+
     private static ConnectionSource loadSource(Path connectionsPath, Entry entry, Map<String, SshTarget> sshTargets,
+                                               Map<String, JdbcTarget> jdbcTargets,
                                                UnaryOperator<String> environment) {
         String type = entry.type() == null ? "loki" : entry.type();
+        boolean hasJdbcFields = entry.jdbc() != null || entry.sql() != null || entry.timestamp() != null
+                || entry.id() != null || entry.labels() != null || entry.fields() != null || entry.line() != null;
         if ("loki".equals(type)) {
-            if (entry.directory() != null || entry.files() != null || entry.ssh() != null) throw Errors.configuration();
+            if (entry.directory() != null || entry.files() != null || entry.ssh() != null || hasJdbcFields) {
+                throw Errors.configuration();
+            }
             Auth a = entry.auth();
             ConnectionAuth auth = a == null ? ConnectionAuth.NONE : new ConnectionAuth(a.type(),
                     resolve(a.username(), environment), resolve(a.password(), environment), resolve(a.token(), environment));
@@ -234,7 +275,9 @@ public final class ConnectionsLoader {
                     resolve(entry.tenant(), environment));
         }
         if ("directory".equals(type)) {
-            if (entry.url() != null || entry.auth() != null || entry.tenant() != null) throw Errors.configuration();
+            if (entry.url() != null || entry.auth() != null || entry.tenant() != null || hasJdbcFields) {
+                throw Errors.configuration();
+            }
             if (entry.directory() == null || entry.directory().isBlank() || entry.files() == null) {
                 throw Errors.configuration();
             }
@@ -269,6 +312,32 @@ public final class ConnectionsLoader {
             }
             return new DirectorySource(location, fileRules);
         }
+        if ("jdbc".equals(type)) {
+            if (entry.url() != null || entry.auth() != null || entry.tenant() != null
+                    || entry.directory() != null || entry.files() != null || entry.ssh() != null) {
+                throw Errors.configuration();
+            }
+            if (entry.jdbc() == null || entry.jdbc().isBlank()) throw Errors.configuration();
+            JdbcTarget target = jdbcTargets.get(entry.jdbc());
+            if (target == null) throw Errors.configuration();
+            String sql = parseSql(entry.sql());
+            return new JdbcSource(target, sql, entry.timestamp(), entry.id(),
+                    entry.labels(), entry.fields(), entry.line());
+        }
+        throw Errors.configuration();
+    }
+
+    private static String parseSql(JsonNode node) {
+        if (node == null || node.isNull()) throw Errors.configuration();
+        if (node.isString()) return node.asString();
+        if (node.isArray() && !node.isEmpty()) {
+            var lines = new ArrayList<String>(node.size());
+            for (JsonNode item : node) {
+                if (item == null || !item.isString()) throw Errors.configuration();
+                lines.add(item.asString());
+            }
+            return String.join("\n", lines);
+        }
         throw Errors.configuration();
     }
 
@@ -292,16 +361,22 @@ public final class ConnectionsLoader {
     }
 
     private record FileConfig(Map<String, Entry> connections, Map<String, SshTargetEntry> sshTargets,
-                              List<String> exportRoots) {
+                              Map<String, JdbcTargetEntry> jdbcTargets, List<String> exportRoots) {
     }
 
     private record Entry(String type, String description, String hint, String url, Auth auth, String tenant,
-                         String directory, String ssh, List<FileRuleEntry> files, String timezone, Limits limits,
+                         String directory, String ssh, List<FileRuleEntry> files,
+                         String jdbc, JsonNode sql, String timestamp, String id,
+                         List<String> labels, List<String> fields, String line,
+                         String timezone, Limits limits,
                          List<String> serviceLabels, String formatFile, String exportFormat) {
     }
 
     private record SshTargetEntry(String host, Integer port, String user, String password, String hostKeyPolicy,
                                   String knownHosts, String hostKey) {
+    }
+
+    private record JdbcTargetEntry(String url, String user, String password, String dialect) {
     }
 
     private record FileRuleEntry(String glob, String charset, List<RecordRuleEntry> records) {
@@ -332,6 +407,7 @@ public final class ConnectionsLoader {
                           Integer maxExportLines, Long maxExportBytes,
                           Long maxCountIntervalSeconds, Long maxTimeCountIntervalSeconds,
                           Long maxDiscoveryIntervalSeconds, Long maxSeriesIntervalSeconds,
-                          Integer maxExportDurationMs, Long maxScanBytes, Integer maxEventBytes) {
+                          Integer maxExportDurationMs, Long maxScanBytes, Integer maxEventBytes,
+                          Integer maxScanRows) {
     }
 }

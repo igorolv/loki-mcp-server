@@ -4,7 +4,7 @@ Read this when locating code, changing package responsibilities, dependencies, t
 
 ## Purpose and source layout
 
-The server is a local stdio MCP interface for reading logs from Loki, local directories and remote directories over SFTP. The model chooses a connection, discovers labels, counts matches, reads bounded pages and requests a file only when needed. Java does the mechanical work; the model interprets incidents. There is no embedded LLM or project-specific LogQL builder.
+The server is a local stdio MCP interface for reading logs from Loki, local directories, remote directories over SFTP and configured Oracle/PostgreSQL database tables over JDBC. The model chooses a connection, discovers labels, counts matches, reads bounded pages and requests a file only when needed. Java does the mechanical work; the model interprets incidents. There is no embedded LLM or project-specific LogQL builder.
 
 The package root is `ru.it_spectrum.ai.loki.mcp`:
 
@@ -14,6 +14,7 @@ The package root is `ru.it_spectrum.ai.loki.mcp`:
 | `service/` | Discovery, count, query, export and connection workflows; finished text responses. `LogEventReader` reads one bounded page for query and export. |
 | `client/` | Fixed Loki HTTP read endpoints and `LokiResponses` transport records. No MCP output models or incident interpretation. |
 | `directory/` | Directory backend over local files or read-only SFTP (`DirectoryQuery` LogQL subset parser, `DirectoryLogReader` bounded scanner, `DirectoryAccess`, `DirectoryPage`, `DirectoryCount`). |
+| `jdbc/` | Read-only JDBC backend for Oracle and PostgreSQL log tables (`JdbcQuery`, `JdbcSqlBuilder`, `JdbcLogReader`, `JdbcPage`, `JdbcCount`). |
 | `model/` | `LogEvent`, one query-result line with its timestamp, result labels and structured metadata. |
 | `parser/` | `EventNormalizer`, format selection and `NormalizedLogEvent`, which retains its source `LogEvent`. |
 | `connection/` | Strict connection loading, per-connection limits, authentication and export destination policy. |

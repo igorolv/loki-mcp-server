@@ -3,6 +3,9 @@ spring-boot = "4.2.0"
 spring-ai = "2.1.0"
 testcontainers = "2.0.3"
 sshd = "2.20.1"
+postgresql = "42.7.4"
+ojdbc = "23.6.0.24.10"
+h2 = "2.3.232"
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }
@@ -16,3 +19,7 @@ spring-ai-mcp-server = { module = "org.springframework.ai:spring-ai-starter-mcp-
 testcontainers = { module = "org.testcontainers:testcontainers", version.ref = "testcontainers" }
 sshd-core = { module = "org.apache.sshd:sshd-core", version.ref = "sshd" }
 sshd-sftp = { module = "org.apache.sshd:sshd-sftp", version.ref = "sshd" }
+postgresql = { module = "org.postgresql:postgresql", version.ref = "postgresql" }
+ojdbc11 = { module = "com.oracle.database.jdbc:ojdbc11", version.ref = "ojdbc" }
+orai18n = { module = "com.oracle.database.nls:orai18n", version.ref = "ojdbc" }
+h2 = { module = "com.h2database:h2", version.ref = "h2" }

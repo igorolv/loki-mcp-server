@@ -7,11 +7,14 @@ import ru.it_spectrum.ai.loki.mcp.client.LokiResponses;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionDefinition;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionRegistry;
 import ru.it_spectrum.ai.loki.mcp.connection.DirectorySource;
+import ru.it_spectrum.ai.loki.mcp.connection.JdbcSource;
 import ru.it_spectrum.ai.loki.mcp.directory.DirectoryCount;
 import ru.it_spectrum.ai.loki.mcp.directory.DirectoryLogReader;
 import ru.it_spectrum.ai.loki.mcp.error.ErrorCode;
 import ru.it_spectrum.ai.loki.mcp.error.Errors;
 import ru.it_spectrum.ai.loki.mcp.error.LokiOperationException;
+import ru.it_spectrum.ai.loki.mcp.jdbc.JdbcCount;
+import ru.it_spectrum.ai.loki.mcp.jdbc.JdbcLogReader;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -50,6 +53,7 @@ public class CountService {
     private final ConnectionRegistry registry;
     private final LokiHttpClient client;
     private final DirectoryLogReader directoryReader;
+    private final JdbcLogReader jdbcReader;
     private final Clock clock;
 
     @Autowired
@@ -61,6 +65,7 @@ public class CountService {
         this.registry = registry;
         this.client = client;
         this.directoryReader = new DirectoryLogReader();
+        this.jdbcReader = new JdbcLogReader();
         this.clock = clock;
     }
 
@@ -86,6 +91,9 @@ public class CountService {
         }
         if (definition.source() instanceof DirectorySource) {
             return countDirectory(definition, query, range, zone, where, groupBy, grouping, timeLabel, stepText);
+        }
+        if (definition.source() instanceof JdbcSource jdbc) {
+            return countJdbc(definition, jdbc, query, range, zone, where, groupBy, grouping, timeLabel, stepText);
         }
         if (groupBy == null || groupBy.isBlank()) {
             long total = sum(vector(client.queryInstant(connection, countExpression(query, range.duration(), null), range.end())));
@@ -180,9 +188,85 @@ public class CountService {
         }
         DirectoryCount result = directoryReader.count(definition, query, range.start(), range.end(),
                 label, null, null, null, timeoutMs);
-        var rows = new ArrayList<>(result.byLabel().entrySet());
+        return renderLabelCounts(result.total(), where, label, result.byLabel(), result.scanLimited(), result.scanNote());
+    }
+
+    private String countJdbc(ConnectionDefinition definition, JdbcSource jdbc, String query, QueryTime.Range range,
+                             ZoneId zone, String where, String groupBy, String grouping, String timeLabel,
+                             String stepText) {
+        if (!grouping.equals("time") && groupBy != null && !groupBy.isBlank()) {
+            String label = timeLabel != null ? timeLabel : groupBy.strip();
+            if (!jdbc.hasLabel(label)) {
+                String available = jdbc.labels().isEmpty()
+                        ? "This JDBC connection defines no labels; use groupBy=\"time\" or omit groupBy."
+                        : "Available labels: " + String.join(", ", jdbc.labels()) + ".";
+                throw Errors.invalid("Unknown groupBy label \"" + label + "\". " + available);
+            }
+        }
+        int timeoutMs = definition.limits().requestTimeoutMs();
+        int budget = definition.limits().maxResponseBytes() - ENVELOPE_BYTES;
+        if (groupBy == null || groupBy.isBlank()) {
+            JdbcCount result = jdbcReader.count(definition, query, range.start(), range.end(),
+                    null, null, null, null, timeoutMs);
+            return countLead(result.total(), where, result.scanLimited(), result.scanNote());
+        }
+        if (grouping.equals("time") || timeLabel != null) {
+            Duration step = bucketStep(stepText, range.duration());
+            if (range.duration().dividedBy(step) > MAX_TIME_BUCKETS - 2) {
+                throw Errors.invalid("step creates too many buckets; use a larger step or a shorter window.");
+            }
+            long seconds = step.toSeconds();
+            Instant first = Instant.ofEpochSecond(Math.floorDiv(range.start().getEpochSecond(), seconds)
+                    * seconds + seconds);
+            long endSecond = range.end().getEpochSecond() + (range.end().getNano() > 0 ? 1 : 0);
+            Instant last = Instant.ofEpochSecond(Math.floorDiv(endSecond + seconds - 1, seconds) * seconds);
+            if (!first.isBefore(last)) last = first.plus(step);
+
+            JdbcCount result = jdbcReader.count(definition, query, first.minus(step), last,
+                    timeLabel, seconds, first.getEpochSecond(), last.getEpochSecond(), timeoutMs);
+            String bucketWhere = query.strip() + " in " + window(new QueryTime.Range(first.minus(step), last), zone)
+                    + " (" + definition.name() + ")";
+            return renderStreamingBuckets(result.total(), result.byTime(), result.byLabelAndTime(),
+                    bucketWhere, step, zone, timeLabel, budget, result.scanLimited(), result.scanNote());
+        }
+        String label = groupBy.strip();
+        JdbcCount result = jdbcReader.count(definition, query, range.start(), range.end(),
+                label, null, null, null, timeoutMs);
+        return renderLabelCounts(result.total(), where, label, result.byLabel(), result.scanLimited(), result.scanNote());
+    }
+
+    private static String renderStreamingBuckets(long total, TreeMap<Long, Long> byTime,
+                                                 TreeMap<String, TreeMap<Long, Long>> byLabelAndTime,
+                                                 String bucketWhere, Duration step, ZoneId zone, String timeLabel,
+                                                 int budget, boolean scanLimited, String scanNote) {
+        if (timeLabel == null) {
+            var rows = new ArrayList<BucketRow>();
+            for (var bucket : byTime.entrySet()) {
+                rows.add(new BucketRow(bucket.getKey(), null, bucket.getValue()));
+            }
+            return renderBuckets(total, bucketWhere, step, zone, null, rows, 0, budget, scanLimited, scanNote);
+        }
+        var ranked = new ArrayList<>(byLabelAndTime.entrySet());
+        ranked.sort(Comparator.<Map.Entry<String, TreeMap<Long, Long>>>comparingLong(
+                entry -> entry.getValue().values().stream().mapToLong(Long::longValue).sum())
+                .reversed().thenComparing(Map.Entry::getKey));
+        var rows = new ArrayList<BucketRow>();
+        for (int i = 0; i < Math.min(DEFAULT_GROUP_LIMIT, ranked.size()); i++) {
+            var group = ranked.get(i);
+            for (var count : group.getValue().entrySet()) {
+                rows.add(new BucketRow(count.getKey(), group.getKey(), count.getValue()));
+            }
+        }
+        rows.sort(Comparator.comparingLong(BucketRow::evaluationSecond).thenComparing(BucketRow::label));
+        return renderBuckets(total, bucketWhere, step, zone, timeLabel, rows,
+                Math.max(0, ranked.size() - DEFAULT_GROUP_LIMIT), budget, scanLimited, scanNote);
+    }
+
+    private static String renderLabelCounts(long total, String where, String label, Map<String, Long> byLabel,
+                                            boolean scanLimited, String scanNote) {
+        var rows = new ArrayList<>(byLabel.entrySet());
         rows.sort(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()));
-        var text = new StringBuilder(countLead(result.total(), where, result.scanLimited(), result.scanNote()));
+        var text = new StringBuilder(countLead(total, where, scanLimited, scanNote));
         if (rows.isEmpty()) return text.toString();
         text.append("\nBy ").append(label).append(':');
         int width = Math.max(6, rows.stream().mapToInt(row -> row.getKey().length()).max().orElse(1));

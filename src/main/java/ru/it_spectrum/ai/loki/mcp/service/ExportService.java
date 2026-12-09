@@ -8,7 +8,6 @@ import ru.it_spectrum.ai.loki.mcp.client.LokiHttpClient;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionDefinition;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionRegistry;
 import ru.it_spectrum.ai.loki.mcp.connection.ExportRoots;
-import ru.it_spectrum.ai.loki.mcp.directory.DirectoryLogReader;
 import ru.it_spectrum.ai.loki.mcp.error.ErrorCode;
 import ru.it_spectrum.ai.loki.mcp.model.LogEvent;
 import ru.it_spectrum.ai.loki.mcp.parser.EventNormalizer;
@@ -116,8 +115,8 @@ public class ExportService {
         var normalizer = new EventNormalizer(definition.formats(), definition.jsonFormats());
         var run = new Run(definition, query, window, writer, normalizer);
         try (var file = new ExportFile(target, base);
-             var directorySession = reader.openDirectorySession(definition, null)) {
-            run.read(file, directorySession);
+             var session = reader.openSession(definition, null)) {
+            run.read(file, session);
             return report(run, file, definition, writer.name);
         }
     }
@@ -243,7 +242,7 @@ public class ExportService {
             this.normalizer = normalizer;
         }
 
-        void read(ExportFile file, DirectoryLogReader.Session directorySession) {
+        void read(ExportFile file, LogEventReader.SourceSession session) {
             var limits = definition.limits();
             int page = limits.maxEntries();
             Instant cursor = window.start();
@@ -256,7 +255,7 @@ public class ExportService {
                     }
                     LogEventReader.Page pageResult;
                     try {
-                        pageResult = reader.readPage(definition, directorySession, query, cursor, window.end(), page,
+                        pageResult = reader.readPage(definition, session, query, cursor, window.end(), page,
                                 LokiHttpClient.Direction.FORWARD, timeoutMs,
                                 "This is a metric expression; exportLogs writes log lines. Pass a log query.");
                     } catch (LokiOperationException tooLarge) {
