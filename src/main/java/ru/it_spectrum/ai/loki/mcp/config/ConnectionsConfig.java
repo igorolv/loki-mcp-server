@@ -7,8 +7,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionRegistry;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionsLoader;
+import ru.it_spectrum.ai.loki.mcp.connection.DirectorySource;
 import ru.it_spectrum.ai.loki.mcp.connection.ExportRoots;
 import ru.it_spectrum.ai.loki.mcp.connection.LokiSource;
+import ru.it_spectrum.ai.loki.mcp.connection.SshDirectory;
 import ru.it_spectrum.ai.loki.mcp.error.Errors;
 
 import java.nio.file.Path;
@@ -33,8 +35,10 @@ public class ConnectionsConfig {
         var registry = new ConnectionRegistry(config.connections());
         // Names, timezone and source/auth type only: URLs, directories, credentials and tenants stay out of the log.
         log.info("Configured connections: {}", registry.list().stream()
-                .map(c -> c.name() + " (" + c.timezone() + ", "
-                        + (c.source() instanceof LokiSource loki ? "auth " + loki.auth().type() : "directory") + ")")
+                .map(c -> c.name() + " (" + c.timezone() + ", " + (c.source() instanceof LokiSource loki
+                        ? "auth " + loki.auth().type()
+                        : c.source() instanceof DirectorySource directory
+                        && directory.location() instanceof SshDirectory ? "ssh directory" : "directory") + ")")
                 .collect(Collectors.joining(", ")));
         return registry;
     }

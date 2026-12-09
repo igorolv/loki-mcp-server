@@ -25,6 +25,7 @@ import java.util.regex.Pattern;
 
 public final class ConnectionsLoader {
     private static final int MAX_FILE_BYTES = 1024 * 1024;
+    private static final int MAX_SSH_TARGETS = 64;
     private static final int MAX_PATTERN_CHARS = 1000;
     private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)}");
     private static final JsonMapper MAPPER = JsonMapper.builder()
@@ -47,10 +48,11 @@ public final class ConnectionsLoader {
             }
             var definitions = new ArrayList<ConnectionDefinition>();
             var loaded = new HashMap<Path, ParserFormats>();
+            Map<String, SshTarget> sshTargets = loadSshTargets(path, config.sshTargets(), environment);
             for (var pair : config.connections().entrySet()) {
                 Entry entry = pair.getValue();
                 if (entry == null) throw Errors.configuration();
-                ConnectionSource source = loadSource(path, entry, environment);
+                ConnectionSource source = loadSource(path, entry, sshTargets, environment);
                 ParserFormats formats = entry.formatFile() == null ? new ParserFormats(List.of(), List.of(), null)
                         : loaded.computeIfAbsent(resolvePath(path, resolve(entry.formatFile(), environment)),
                         ConnectionsLoader::loadFormatFile);
@@ -179,10 +181,33 @@ public final class ConnectionsLoader {
         return value == null || value.isBlank() ? null : value.strip();
     }
 
-    private static ConnectionSource loadSource(Path connectionsPath, Entry entry, UnaryOperator<String> environment) {
+    private static Map<String, SshTarget> loadSshTargets(Path connectionsPath, Map<String, SshTargetEntry> entries,
+                                                         UnaryOperator<String> environment) {
+        if (entries == null) return Map.of();
+        if (entries.isEmpty() || entries.size() > MAX_SSH_TARGETS) throw Errors.configuration();
+        var targets = new HashMap<String, SshTarget>();
+        for (var pair : entries.entrySet()) {
+            SshTargetEntry entry = pair.getValue();
+            if (!ConnectionDefinition.validName(pair.getKey()) || entry == null || entry.host() == null
+                    || entry.user() == null || entry.password() == null
+                    || (entry.knownHosts() != null && entry.knownHosts().isBlank())) {
+                throw Errors.configuration();
+            }
+            Path knownHosts = entry.knownHosts() == null ? null
+                    : resolvePath(connectionsPath, resolve(entry.knownHosts(), environment));
+            targets.put(pair.getKey(), new SshTarget(resolve(entry.host(), environment),
+                    entry.port() == null ? SshTarget.DEFAULT_PORT : entry.port(),
+                    resolve(entry.user(), environment), resolve(entry.password(), environment), knownHosts,
+                    resolve(entry.hostKey(), environment)));
+        }
+        return Map.copyOf(targets);
+    }
+
+    private static ConnectionSource loadSource(Path connectionsPath, Entry entry, Map<String, SshTarget> sshTargets,
+                                               UnaryOperator<String> environment) {
         String type = entry.type() == null ? "loki" : entry.type();
         if ("loki".equals(type)) {
-            if (entry.directory() != null || entry.files() != null) throw Errors.configuration();
+            if (entry.directory() != null || entry.files() != null || entry.ssh() != null) throw Errors.configuration();
             Auth a = entry.auth();
             ConnectionAuth auth = a == null ? ConnectionAuth.NONE : new ConnectionAuth(a.type(),
                     resolve(a.username(), environment), resolve(a.password(), environment), resolve(a.token(), environment));
@@ -194,7 +219,16 @@ public final class ConnectionsLoader {
             if (entry.directory() == null || entry.directory().isBlank() || entry.files() == null) {
                 throw Errors.configuration();
             }
-            Path directory = resolvePath(connectionsPath, resolve(entry.directory(), environment));
+            String directory = resolve(entry.directory(), environment);
+            DirectoryLocation location;
+            if (entry.ssh() == null) {
+                location = new LocalDirectory(resolvePath(connectionsPath, directory));
+            } else {
+                if (entry.ssh().isBlank()) throw Errors.configuration();
+                SshTarget target = sshTargets.get(entry.ssh());
+                if (target == null) throw Errors.configuration();
+                location = new SshDirectory(target, directory);
+            }
             var fileRules = new ArrayList<DirectoryFileRule>();
             for (FileRuleEntry file : entry.files()) {
                 if (file == null || file.records() == null) throw Errors.configuration();
@@ -214,7 +248,7 @@ public final class ConnectionsLoader {
                 }
                 fileRules.add(new DirectoryFileRule(file.glob(), charset, records));
             }
-            return new DirectorySource(directory, fileRules);
+            return new DirectorySource(location, fileRules);
         }
         throw Errors.configuration();
     }
@@ -237,12 +271,17 @@ public final class ConnectionsLoader {
     public record Config(List<ConnectionDefinition> connections, List<Path> exportRoots) {
     }
 
-    private record FileConfig(Map<String, Entry> connections, List<String> exportRoots) {
+    private record FileConfig(Map<String, Entry> connections, Map<String, SshTargetEntry> sshTargets,
+                              List<String> exportRoots) {
     }
 
     private record Entry(String type, String description, String hint, String url, Auth auth, String tenant,
-                         String directory, List<FileRuleEntry> files, String timezone, Limits limits,
+                         String directory, String ssh, List<FileRuleEntry> files, String timezone, Limits limits,
                          List<String> serviceLabels, String formatFile, String exportFormat) {
+    }
+
+    private record SshTargetEntry(String host, Integer port, String user, String password, String knownHosts,
+                                  String hostKey) {
     }
 
     private record FileRuleEntry(String glob, String charset, List<RecordRuleEntry> records) {

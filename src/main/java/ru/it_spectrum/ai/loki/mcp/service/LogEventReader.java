@@ -31,14 +31,32 @@ final class LogEventReader {
         this.directoryReader = new DirectoryLogReader(nanoTime);
     }
 
+    DirectoryLogReader.Session openDirectorySession(ConnectionDefinition definition, Integer timeoutMs) {
+        if (!(definition.source() instanceof DirectorySource)) return null;
+        int effectiveTimeout = timeoutMs == null
+                ? definition.limits().requestTimeoutMs()
+                : Math.min(timeoutMs, definition.limits().requestTimeoutMs());
+        return directoryReader.open(definition, effectiveTimeout);
+    }
+
     Page readPage(ConnectionDefinition definition, String query, Instant start, Instant end, int limit,
                   LokiHttpClient.Direction direction, Integer timeoutMs, String metricError) {
+        return readPage(definition, null, query, start, end, limit, direction, timeoutMs, metricError);
+    }
+
+    Page readPage(ConnectionDefinition definition, DirectoryLogReader.Session directorySession, String query,
+                  Instant start, Instant end, int limit, LokiHttpClient.Direction direction, Integer timeoutMs,
+                  String metricError) {
         if (definition.source() instanceof DirectorySource) {
             int effectiveTimeout = timeoutMs == null
                     ? definition.limits().requestTimeoutMs()
                     : Math.min(timeoutMs, definition.limits().requestTimeoutMs());
-            DirectoryPage page = directoryReader.readPage(definition, query, start, end, limit, direction,
-                    effectiveTimeout);
+            DirectoryPage page;
+            if (directorySession != null) {
+                page = directorySession.readPage(query, start, end, limit, direction, effectiveTimeout);
+            } else {
+                page = directoryReader.readPage(definition, query, start, end, limit, direction, effectiveTimeout);
+            }
             return new Page(page.events(), page.scanLimited(), page.scanNote());
         }
         String connection = definition.name();

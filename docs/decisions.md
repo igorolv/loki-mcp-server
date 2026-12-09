@@ -106,6 +106,12 @@ To investigate legacy Java/WebLogic applications without running Alloy, Loki or 
 
 Directory connections keep the same five MCP tools and accept an explicit LogQL subset: stream selectors on `file` (`=`, `!=`, `=~`, `!~`) and line filters (`|=`, `!=`, `|~`, `!~`), rejecting unsupported stages with `INVALID_ARGUMENT`. Reads open files read-only for the call duration, snapshot file size for live-append safety, scan backwards in chunks for `order="newest"`, and enforce `maxScanBytes`, `maxEventBytes` and `requestTimeoutMs`. Early stops due to scan limits or concurrent file changes are reported explicitly in `queryLogs`, `countLogs` (`Incomplete count`) and `exportLogs`. Real Loki connections retain their existing semantics unchanged.
 
+## SSH directory connections (2026-12-09)
+
+The user asked for the remote WebLogic directories on the DEV host without running Alloy, Loki or a mount. A directory connection may now name a top-level `sshTargets` entry instead of a local path. The target holds `host`, `port`, `user` and a password from an environment variable; authentication is password-only in this version. Configuring both `knownHosts` and `hostKey` is allowed and then both must match; at least one is required. No accept-all verifier is offered. The remote `directory` is an absolute POSIX path and uses the existing `files` rules, so the five-tool contract, LogQL subset, framing and local export destination are unchanged.
+
+Apache MINA SSHD 2.20.1 is used rather than an external `ssh` process: it supports password authentication without a terminal, runs on the same JVM and works with the host's legacy `ssh-rsa` host key. Access is SFTP read-only: `readDir`, `stat`/`lstat` and read channels only; no remote command, upload, rename or delete. One SSH session serves one tool call, and `exportLogs` reuses it across pages. `connectTimeoutMs` bounds connect and authentication; `requestTimeoutMs` bounds reads and the scan. A measured SFTP scan on the DEV LAN reached about 1.8 MB/s, so the example sets `maxScanBytes` to 16 MiB for remote connections instead of the 64 MiB local default. MINA logs are off and SSH failures map to safe text without host, path or credentials.
+
 ## Open items
 
 - Measure the five-tool flow on representative investigations with the intended small model. Compare answer quality, calls, latency and text volume to the older summary flow before adding any interpretation again.

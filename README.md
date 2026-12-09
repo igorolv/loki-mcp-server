@@ -8,7 +8,7 @@
 [![Glama score](https://glama.ai/mcp/servers/igorolv/loki-mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/igorolv/loki-mcp-server)
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/igorolv/loki-mcp-server)
 
-A local stdio MCP server for reading Grafana Loki with an agent. It exposes five text tools and supports Loki 2.6.1 and 3.x. Loki itself is read only; the only write is a local exportLogs file.
+A local stdio MCP server for reading Grafana Loki or configured log files with an agent. It exposes five text tools and supports Loki 2.6.1 and 3.x. Directory connections read local files or remote files over read-only SSH/SFTP. Loki and remote files are read only; the only write is a local exportLogs file.
 
 | Tool | Purpose |
 |---|---|
@@ -54,7 +54,7 @@ docker compose build
 docker compose run --rm -T loki-mcp-server
 ~~~
 
-Compose mounts `~/.loki-mcp-server` at `/data`. Set `LOKI_MCP_HOST_DATA_DIR` to use another host directory. If `connections.json` references environment variables, put them in a local `.env` file next to `compose.yaml`. With `docker run`, pass `--env-file /path/to/loki.env` or `-e VARIABLE` before the image name.
+Compose mounts `~/.loki-mcp-server` at `/data`. Set `LOKI_MCP_HOST_DATA_DIR` to use another host directory. If `connections.json` references environment variables, put them in a local `.env` file next to `compose.yaml`. With `docker run`, pass `--env-file /path/to/loki.env` or `-e VARIABLE` before the image name. SSH directory connections also need the SSH host to be reachable from the container and the configured known_hosts file mounted at the path named in `sshTargets`; a SHA256 `hostKey` avoids mounting a file.
 
 An MCP client can launch either command. Keep `-i` for `docker run` and `-T` for Compose so the client exchanges JSON-RPC over stdio without a pseudo-terminal. For example, Codex can launch the local Compose service from any working directory with this configuration.
 
@@ -84,7 +84,7 @@ The server reads ~/.loki-mcp-server/connections.json, or the path in LOKI_MCP_CO
 }
 ~~~
 
-The [complete example](examples/connections.json) uses environment variables for nonlocal URLs and also shows `"type": "directory"` connections (`sskv-local`, `sskv-dev`) for reading local WebLogic `.log` and `.out` files without Loki or Docker. hint gives the model stand specific selectors and field advice. serviceLabels names the labels used to display a service in compact lines. Optional formatFile names one JSON file with JSON profiles, plain-line patterns and an optional framePattern; see [log-formats.json](examples/log-formats.json) and [weblogic-formats.json](examples/weblogic-formats.json). Optional exportFormat sets the default template for exportLogs when the tool call omits format. The connection file may set exportRoots to restrict export destinations, and per connection limits. Authentication and tenant headers are configured per connection; URLs, directories and credentials never appear in tool responses or diagnostics. The full format is in [docs/connections.md](docs/connections.md).
+The [complete example](examples/connections.json) uses environment variables for nonlocal URLs and also shows `"type": "directory"` connections (`sskv-local`, `sskv-dev`) for reading local WebLogic `.log` and `.out` files without Loki or Docker, plus remote `remote-rtk` and `remote-ssv` connections that read the same file rules over read-only SFTP. An `sshTargets` entry holds the host, user and password from environment variables and either a known_hosts file, a SHA256 host-key fingerprint, or both. hint gives the model stand specific selectors and field advice. serviceLabels names the labels used to display a service in compact lines. Optional formatFile names one JSON file with JSON profiles, plain-line patterns and an optional framePattern; see [log-formats.json](examples/log-formats.json) and [weblogic-formats.json](examples/weblogic-formats.json). Optional exportFormat sets the default template for exportLogs when the tool call omits format. The connection file may set exportRoots to restrict export destinations, and per connection limits. Authentication and tenant headers are configured per connection; URLs, directories, SSH hosts, remote paths and credentials never appear in tool responses or diagnostics. The full format is in [docs/connections.md](docs/connections.md).
 
 The server loads configuration strictly at startup without probing Loki. An unknown field, duplicate key, missing environment variable or invalid format file stops startup with a safe configuration error. Changes require a restart.
 

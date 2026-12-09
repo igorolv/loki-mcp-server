@@ -13,7 +13,7 @@ The package root is `ru.it_spectrum.ai.loki.mcp`:
 | `tools/` | Thin `@McpTool` adapters and `ToolCallDiagnostics`; no query or rendering decisions. |
 | `service/` | Discovery, count, query, export and connection workflows; finished text responses. `LogEventReader` reads one bounded page for query and export. |
 | `client/` | Fixed Loki HTTP read endpoints and `LokiResponses` transport records. No MCP output models or incident interpretation. |
-| `directory/` | Local directory backend (`DirectoryQuery` LogQL subset parser, `DirectoryLogReader` bounded file scanner, `DirectoryPage`, `DirectoryCount`). |
+| `directory/` | Directory backend over local files or read-only SFTP (`DirectoryQuery` LogQL subset parser, `DirectoryLogReader` bounded scanner, `DirectoryAccess`, `DirectoryPage`, `DirectoryCount`). |
 | `model/` | `LogEvent`, one query-result line with its timestamp, result labels and structured metadata. |
 | `parser/` | `EventNormalizer`, format selection and `NormalizedLogEvent`, which retains its source `LogEvent`. |
 | `connection/` | Strict connection loading, per-connection limits, authentication and export destination policy. |

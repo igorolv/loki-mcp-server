@@ -14,10 +14,7 @@ import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
-import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayDeque;
@@ -33,12 +30,11 @@ import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
-import java.util.stream.Stream;
 
 /**
- * Reads bounded log pages from local files in a configured {@link DirectorySource}.
- * Opens each file read-only for the duration of the call, snapshots its size to stay consistent under live append,
- * and enforces scan-byte, event-byte and wall-clock limits.
+ * Reads bounded log pages from a configured directory, local or over SFTP.
+ * Each file is opened read-only for the call, its size is snapshotted to stay consistent under live append, and
+ * scan-byte, event-byte and wall-clock limits are enforced.
  */
 public final class DirectoryLogReader {
     private static final int CHUNK_BYTES = 64 * 1024;
@@ -54,70 +50,37 @@ public final class DirectoryLogReader {
         this.nanoTime = nanoTime;
     }
 
+    /**
+     * Opens one directory session for a tool call. Export reuses it across pages instead of reconnecting each time.
+     */
+    public Session open(ConnectionDefinition definition, int timeoutMs) {
+        if (!(definition.source() instanceof DirectorySource source)) throw Errors.configuration();
+        return new Session(definition, source, DirectoryAccess.open(definition, timeoutMs));
+    }
+
     public DirectoryPage readPage(ConnectionDefinition definition, String queryText, Instant start, Instant end,
                                   int limit, Direction direction, int timeoutMs) {
-        if (!(definition.source() instanceof DirectorySource source)) {
-            throw Errors.configuration();
+        try (Session session = open(definition, timeoutMs)) {
+            return session.readPage(queryText, start, end, limit, direction, timeoutMs);
         }
-        DirectoryQuery query = DirectoryQuery.parse(queryText);
-        if (!Files.isDirectory(source.directory())) {
-            throw Errors.failure(ErrorCode.UPSTREAM_UNAVAILABLE,
-                    "Log directory is not accessible for connection \"" + definition.name() + "\".");
-        }
-        List<MatchedFile> files = matchingFiles(source, query, direction);
-        if (files.isEmpty()) {
-            return new DirectoryPage(List.of(), false, null);
-        }
-
-        var budget = new ScanBudget(definition.limits().maxScanBytes(), definition.limits().maxEventBytes(),
-                nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(timeoutMs), nanoTime);
-        var collected = new ArrayList<LogEvent>();
-        for (MatchedFile file : files) {
-            if (budget.stopped()) break;
-            if (direction == Direction.BACKWARD) {
-                scanBackward(file, query, start, end, limit, definition.timezone(), budget, collected);
-            } else {
-                scanForward(file, query, start, end, limit, definition.timezone(), budget, collected);
-            }
-        }
-        collected.sort(Comparator.comparingLong(LogEvent::nanos));
-        List<LogEvent> result = collected;
-        if (collected.size() > limit) {
-            result = direction == Direction.BACKWARD
-                    ? collected.subList(collected.size() - limit, collected.size())
-                    : collected.subList(0, limit);
-        }
-        return new DirectoryPage(result, budget.stopped(), budget.stopNote());
     }
 
     public List<String> discoverLabels(ConnectionDefinition definition) {
-        requireAccessibleDirectory(definition);
-        return List.of("file");
+        try (Session session = open(definition, definition.limits().requestTimeoutMs())) {
+            return session.discoverLabels();
+        }
     }
 
     public List<String> discoverLabelValues(ConnectionDefinition definition, String label) {
-        DirectorySource source = requireAccessibleDirectory(definition);
-        if (!"file".equals(label)) return List.of();
-        var names = new TreeSet<String>();
-        for (MatchedFile file : listConfiguredFiles(source)) {
-            names.add(file.fileName());
+        try (Session session = open(definition, definition.limits().requestTimeoutMs())) {
+            return session.discoverLabelValues(label);
         }
-        return List.copyOf(names);
     }
 
     public List<Map<String, String>> discoverSeries(ConnectionDefinition definition, String matchSelector) {
-        DirectorySource source = requireAccessibleDirectory(definition);
-        DirectoryQuery query = DirectoryQuery.parse(matchSelector);
-        if (!query.filters().isEmpty()) {
-            throw Errors.invalid("match must be a non-empty LogQL stream selector, e.g. {file=\"DefaultServer.log\"}; no line filters.");
+        try (Session session = open(definition, definition.limits().requestTimeoutMs())) {
+            return session.discoverSeries(matchSelector);
         }
-        var sets = new ArrayList<Map<String, String>>();
-        for (MatchedFile file : listConfiguredFiles(source)) {
-            if (query.matchesLabels(file.labels())) {
-                sets.add(file.labels());
-            }
-        }
-        return List.copyOf(sets);
     }
 
     /**
@@ -126,377 +89,447 @@ public final class DirectoryLogReader {
     public DirectoryCount count(ConnectionDefinition definition, String queryText, Instant start, Instant end,
                                 String label, Long bucketStepSeconds, Long firstEvalSecond, Long lastEvalSecond,
                                 int timeoutMs) {
-        DirectorySource source = requireAccessibleDirectory(definition);
-        DirectoryQuery query = DirectoryQuery.parse(queryText);
-        List<MatchedFile> files = matchingFiles(source, query, Direction.FORWARD);
+        try (Session session = open(definition, timeoutMs)) {
+            return session.count(queryText, start, end, label, bucketStepSeconds, firstEvalSecond, lastEvalSecond,
+                    timeoutMs);
+        }
+    }
 
-        var byLabel = new TreeMap<String, Long>();
-        var byTime = new TreeMap<Long, Long>();
-        var byLabelAndTime = new TreeMap<String, TreeMap<Long, Long>>();
-        if (bucketStepSeconds != null && label == null && firstEvalSecond != null && lastEvalSecond != null) {
-            for (long t = firstEvalSecond; t <= lastEvalSecond; t += bucketStepSeconds) {
-                byTime.put(t, 0L);
+    public final class Session implements AutoCloseable {
+        private final ConnectionDefinition definition;
+        private final DirectorySource source;
+        private final DirectoryAccess access;
+
+        private Session(ConnectionDefinition definition, DirectorySource source, DirectoryAccess access) {
+            this.definition = definition;
+            this.source = source;
+            this.access = access;
+        }
+
+        public DirectoryPage readPage(String queryText, Instant start, Instant end, int limit, Direction direction,
+                                      int timeoutMs) {
+            DirectoryQuery query = DirectoryQuery.parse(queryText);
+            requireAccessibleDirectory();
+            List<MatchedFile> files = matchingFiles(query, direction);
+            if (files.isEmpty()) {
+                return new DirectoryPage(List.of(), false, null);
             }
-        }
-        if (files.isEmpty()) {
-            return new DirectoryCount(0L, Map.copyOf(byLabel), byTime, byLabelAndTime, false, null);
+
+            var budget = new ScanBudget(definition.limits().maxScanBytes(), definition.limits().maxEventBytes(),
+                    nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(timeoutMs), nanoTime);
+            var collected = new ArrayList<LogEvent>();
+            for (MatchedFile file : files) {
+                if (budget.stopped()) break;
+                if (direction == Direction.BACKWARD) {
+                    scanBackward(file, query, start, end, limit, definition.timezone(), budget, collected);
+                } else {
+                    scanForward(file, query, start, end, limit, definition.timezone(), budget, collected);
+                }
+            }
+            collected.sort(Comparator.comparingLong(LogEvent::nanos));
+            List<LogEvent> result = collected;
+            if (collected.size() > limit) {
+                result = direction == Direction.BACKWARD
+                        ? collected.subList(collected.size() - limit, collected.size())
+                        : collected.subList(0, limit);
+            }
+            return new DirectoryPage(result, budget.stopped(), budget.stopNote());
         }
 
-        var budget = new ScanBudget(definition.limits().maxScanBytes(), definition.limits().maxEventBytes(),
-                nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(timeoutMs), nanoTime);
-        long[] total = new long[1];
+        public List<String> discoverLabels() {
+            requireAccessibleDirectory();
+            return List.of("file");
+        }
 
-        for (MatchedFile file : files) {
-            if (budget.stopped()) break;
-            streamForward(file, query, start, end, definition.timezone(), budget, (ts, labels) -> {
-                total[0]++;
-                if (bucketStepSeconds != null && firstEvalSecond != null && lastEvalSecond != null) {
-                    long evalSecond = Math.floorDiv(ts.getEpochSecond(), bucketStepSeconds) * bucketStepSeconds
-                            + bucketStepSeconds;
-                    if (evalSecond >= firstEvalSecond && evalSecond <= lastEvalSecond) {
-                        if (label == null) {
-                            byTime.merge(evalSecond, 1L, Long::sum);
-                        } else {
-                            String value = labels.getOrDefault(label, "");
-                            byLabelAndTime.computeIfAbsent(value, ignored -> new TreeMap<>())
-                                    .merge(evalSecond, 1L, Long::sum);
+        public List<String> discoverLabelValues(String label) {
+            requireAccessibleDirectory();
+            if (!"file".equals(label)) return List.of();
+            var names = new TreeSet<String>();
+            for (MatchedFile file : listConfiguredFiles()) {
+                names.add(file.fileName());
+            }
+            return List.copyOf(names);
+        }
+
+        public List<Map<String, String>> discoverSeries(String matchSelector) {
+            requireAccessibleDirectory();
+            DirectoryQuery query = DirectoryQuery.parse(matchSelector);
+            if (!query.filters().isEmpty()) {
+                throw Errors.invalid("match must be a non-empty LogQL stream selector, e.g. {file=\"DefaultServer.log\"}; no line filters.");
+            }
+            var sets = new ArrayList<Map<String, String>>();
+            for (MatchedFile file : listConfiguredFiles()) {
+                if (query.matchesLabels(file.labels())) {
+                    sets.add(file.labels());
+                }
+            }
+            return List.copyOf(sets);
+        }
+
+        public DirectoryCount count(String queryText, Instant start, Instant end, String label,
+                                    Long bucketStepSeconds, Long firstEvalSecond, Long lastEvalSecond, int timeoutMs) {
+            requireAccessibleDirectory();
+            DirectoryQuery query = DirectoryQuery.parse(queryText);
+            List<MatchedFile> files = matchingFiles(query, Direction.FORWARD);
+
+            var byLabel = new TreeMap<String, Long>();
+            var byTime = new TreeMap<Long, Long>();
+            var byLabelAndTime = new TreeMap<String, TreeMap<Long, Long>>();
+            if (bucketStepSeconds != null && label == null && firstEvalSecond != null && lastEvalSecond != null) {
+                for (long t = firstEvalSecond; t <= lastEvalSecond; t += bucketStepSeconds) {
+                    byTime.put(t, 0L);
+                }
+            }
+            if (files.isEmpty()) {
+                return new DirectoryCount(0L, Map.copyOf(byLabel), byTime, byLabelAndTime, false, null);
+            }
+
+            var budget = new ScanBudget(definition.limits().maxScanBytes(), definition.limits().maxEventBytes(),
+                    nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(timeoutMs), nanoTime);
+            long[] total = new long[1];
+
+            for (MatchedFile file : files) {
+                if (budget.stopped()) break;
+                streamForward(file, query, start, end, definition.timezone(), budget, (ts, labels) -> {
+                    total[0]++;
+                    if (bucketStepSeconds != null && firstEvalSecond != null && lastEvalSecond != null) {
+                        long evalSecond = Math.floorDiv(ts.getEpochSecond(), bucketStepSeconds) * bucketStepSeconds
+                                + bucketStepSeconds;
+                        if (evalSecond >= firstEvalSecond && evalSecond <= lastEvalSecond) {
+                            if (label == null) {
+                                byTime.merge(evalSecond, 1L, Long::sum);
+                            } else {
+                                String value = labels.getOrDefault(label, "");
+                                byLabelAndTime.computeIfAbsent(value, ignored -> new TreeMap<>())
+                                        .merge(evalSecond, 1L, Long::sum);
+                            }
                         }
+                    } else if (label != null) {
+                        byLabel.merge(labels.getOrDefault(label, ""), 1L, Long::sum);
                     }
-                } else if (label != null) {
-                    byLabel.merge(labels.getOrDefault(label, ""), 1L, Long::sum);
-                }
-            });
-        }
-        return new DirectoryCount(total[0], Map.copyOf(byLabel), byTime, byLabelAndTime,
-                budget.stopped(), budget.stopNote());
-    }
-
-    private static DirectorySource requireAccessibleDirectory(ConnectionDefinition definition) {
-        if (!(definition.source() instanceof DirectorySource source)) {
-            throw Errors.configuration();
-        }
-        if (!Files.isDirectory(source.directory())) {
-            throw Errors.failure(ErrorCode.UPSTREAM_UNAVAILABLE,
-                    "Log directory is not accessible for connection \"" + definition.name() + "\".");
-        }
-        return source;
-    }
-
-    private List<MatchedFile> listConfiguredFiles(DirectorySource source) {
-        var matched = new ArrayList<MatchedFile>();
-        try (Stream<Path> listing = Files.list(source.directory())) {
-            for (Path entry : listing.toList()) {
-                if (!Files.isRegularFile(entry)) continue;
-                String name = entry.getFileName().toString();
-                DirectoryFileRule rule = source.ruleFor(name);
-                if (rule == null) continue;
-                matched.add(new MatchedFile(entry, name, rule, Map.of("file", name), lastModifiedMillis(entry)));
+                });
             }
-        } catch (IOException ignored) {
-            throw Errors.failure(ErrorCode.UPSTREAM_UNAVAILABLE,
-                    "Cannot list files in the configured directory.");
+            return new DirectoryCount(total[0], Map.copyOf(byLabel), byTime, byLabelAndTime,
+                    budget.stopped(), budget.stopNote());
         }
-        matched.sort(Comparator.comparing(MatchedFile::fileName));
-        return matched;
-    }
 
-    private List<MatchedFile> matchingFiles(DirectorySource source, DirectoryQuery query, Direction direction) {
-        var matched = new ArrayList<MatchedFile>();
-        try (Stream<Path> listing = Files.list(source.directory())) {
-            for (Path entry : listing.toList()) {
-                if (!Files.isRegularFile(entry)) continue;
-                String name = entry.getFileName().toString();
-                DirectoryFileRule rule = source.ruleFor(name);
-                if (rule == null) continue;
-                Map<String, String> labels = Map.of("file", name);
-                if (!query.matchesLabels(labels)) continue;
-                long modified = lastModifiedMillis(entry);
-                matched.add(new MatchedFile(entry, name, rule, labels, modified));
+        private void requireAccessibleDirectory() {
+            if (!access.isDirectory()) {
+                throw Errors.failure(ErrorCode.UPSTREAM_UNAVAILABLE,
+                        "Log directory is not accessible for connection \"" + definition.name() + "\".");
             }
-        } catch (IOException ignored) {
-            throw Errors.failure(ErrorCode.UPSTREAM_UNAVAILABLE,
-                    "Cannot list files in the configured directory.");
         }
-        Comparator<MatchedFile> order = Comparator.comparingLong(MatchedFile::lastModifiedMillis);
-        if (direction == Direction.BACKWARD) order = order.reversed();
-        matched.sort(order.thenComparing(MatchedFile::fileName));
-        return matched;
-    }
 
-    private static long lastModifiedMillis(Path path) {
-        try {
-            return Files.getLastModifiedTime(path).toMillis();
-        } catch (IOException ignored) {
-            return 0L;
+        private List<MatchedFile> listConfiguredFiles() {
+            var matched = new ArrayList<MatchedFile>();
+            try {
+                for (DirectoryAccess.Entry entry : access.list()) {
+                    String name = entry.name();
+                    DirectoryFileRule rule = source.ruleFor(name);
+                    if (rule == null) continue;
+                    matched.add(new MatchedFile(name, rule, Map.of("file", name), entry.lastModifiedMillis()));
+                }
+            } catch (IOException ignored) {
+                throw Errors.failure(ErrorCode.UPSTREAM_UNAVAILABLE,
+                        "Cannot list files in the configured directory.");
+            }
+            matched.sort(Comparator.comparing(MatchedFile::fileName));
+            return matched;
         }
-    }
 
-    /**
-     * Scans one file from its snapshot end backwards in chunks so recent windows in large files finish quickly.
-     */
-    private void scanBackward(MatchedFile file, DirectoryQuery query, Instant start, Instant end, int limit,
-                              ZoneId zone, ScanBudget budget, List<LogEvent> output) {
-        var fileEvents = new ArrayList<LogEvent>();
-        Instant earlyStopBefore = start.minusSeconds(OUT_OF_ORDER_TOLERANCE_SECONDS);
-        try (FileChannel channel = FileChannel.open(file.path(), StandardOpenOption.READ)) {
-            long snapshotSize = channel.size();
-            if (snapshotSize <= 0) return;
-
-            long position = snapshotSize;
-            byte[] carry = new byte[0];
-            var continuation = new ArrayDeque<String>();
-            int continuationBytes = 0;
-            boolean continuationTruncated = false;
-
-            while (position > 0 && !budget.checkDeadline()) {
-                long remainingBudget = budget.remainingBytes();
-                if (remainingBudget <= 0) {
-                    budget.stopScanBytes();
-                    break;
+        private List<MatchedFile> matchingFiles(DirectoryQuery query, Direction direction) {
+            var matched = new ArrayList<MatchedFile>();
+            try {
+                for (DirectoryAccess.Entry entry : access.list()) {
+                    String name = entry.name();
+                    DirectoryFileRule rule = source.ruleFor(name);
+                    if (rule == null) continue;
+                    Map<String, String> labels = Map.of("file", name);
+                    if (!query.matchesLabels(labels)) continue;
+                    matched.add(new MatchedFile(name, rule, labels, entry.lastModifiedMillis()));
                 }
-                int toRead = (int) Math.min(Math.min(CHUNK_BYTES, position), remainingBudget);
-                long chunkStart = position - toRead;
-                byte[] chunk = readFully(channel, chunkStart, toRead);
-                if (chunk == null) {
-                    budget.stopTruncated();
-                    break;
-                }
-                budget.consumeBytes(chunk.length);
-                position = chunkStart;
+            } catch (IOException ignored) {
+                throw Errors.failure(ErrorCode.UPSTREAM_UNAVAILABLE,
+                        "Cannot list files in the configured directory.");
+            }
+            Comparator<MatchedFile> order = Comparator.comparingLong(MatchedFile::lastModifiedMillis);
+            if (direction == Direction.BACKWARD) order = order.reversed();
+            matched.sort(order.thenComparing(MatchedFile::fileName));
+            return matched;
+        }
 
-                byte[] combined = carry.length == 0 ? chunk : concat(chunk, carry);
-                int lineEnd = combined.length;
-                for (int i = combined.length - 1; i >= 0; i--) {
-                    if (combined[i] == '\n') {
-                        String line = decodeLine(combined, i + 1, lineEnd, file.rule().charset());
-                        lineEnd = i;
-                        if (line.isEmpty() && i == combined.length - 1 && carry.length == 0 && position + toRead == snapshotSize) {
-                            continue;
-                        }
-                        Instant ts = matchRecordStart(line, file.rule().records(), zone);
-                        if (ts != null) {
-                            String record = assembleBackwardRecord(line, continuation, continuationTruncated,
-                                    budget.maxEventBytes());
-                            continuation.clear();
-                            continuationBytes = 0;
-                            continuationTruncated = false;
+        /**
+         * Scans one file from its snapshot end backwards in chunks so recent windows in large files finish quickly.
+         */
+        private void scanBackward(MatchedFile file, DirectoryQuery query, Instant start, Instant end, int limit,
+                                  ZoneId zone, ScanBudget budget, List<LogEvent> output) {
+            var fileEvents = new ArrayList<LogEvent>();
+            Instant earlyStopBefore = start.minusSeconds(OUT_OF_ORDER_TOLERANCE_SECONDS);
+            try (FileChannel channel = access.openRead(file.fileName())) {
+                long snapshotSize = channel.size();
+                if (snapshotSize <= 0) return;
 
-                            if (!ts.isBefore(start) && !ts.isAfter(end) && query.matchesLine(record)) {
-                                fileEvents.add(new LogEvent(toNanos(ts), file.labels(), record, Map.of()));
-                                if (fileEvents.size() >= limit) {
+                long position = snapshotSize;
+                byte[] carry = new byte[0];
+                var continuation = new ArrayDeque<String>();
+                int continuationBytes = 0;
+                boolean continuationTruncated = false;
+
+                while (position > 0 && !budget.checkDeadline()) {
+                    long remainingBudget = budget.remainingBytes();
+                    if (remainingBudget <= 0) {
+                        budget.stopScanBytes();
+                        break;
+                    }
+                    int toRead = (int) Math.min(Math.min(CHUNK_BYTES, position), remainingBudget);
+                    long chunkStart = position - toRead;
+                    byte[] chunk = readFully(channel, chunkStart, toRead);
+                    if (chunk == null) {
+                        budget.stopTruncated();
+                        break;
+                    }
+                    budget.consumeBytes(chunk.length);
+                    position = chunkStart;
+
+                    byte[] combined = carry.length == 0 ? chunk : concat(chunk, carry);
+                    int lineEnd = combined.length;
+                    for (int i = combined.length - 1; i >= 0; i--) {
+                        if (combined[i] == '\n') {
+                            String line = decodeLine(combined, i + 1, lineEnd, file.rule().charset());
+                            lineEnd = i;
+                            if (line.isEmpty() && i == combined.length - 1 && carry.length == 0 && position + toRead == snapshotSize) {
+                                continue;
+                            }
+                            Instant ts = matchRecordStart(line, file.rule().records(), zone);
+                            if (ts != null) {
+                                String record = assembleBackwardRecord(line, continuation, continuationTruncated,
+                                        budget.maxEventBytes());
+                                continuation.clear();
+                                continuationBytes = 0;
+                                continuationTruncated = false;
+
+                                if (!ts.isBefore(start) && !ts.isAfter(end) && query.matchesLine(record)) {
+                                    fileEvents.add(new LogEvent(toNanos(ts), file.labels(), record, Map.of()));
+                                    if (fileEvents.size() >= limit) {
+                                        Collections.reverse(fileEvents);
+                                        output.addAll(fileEvents);
+                                        return;
+                                    }
+                                }
+                                if (ts.isBefore(earlyStopBefore)) {
                                     Collections.reverse(fileEvents);
                                     output.addAll(fileEvents);
                                     return;
                                 }
-                            }
-                            if (ts.isBefore(earlyStopBefore)) {
-                                Collections.reverse(fileEvents);
-                                output.addAll(fileEvents);
-                                return;
-                            }
-                        } else {
-                            continuation.addLast(line);
-                            continuationBytes += line.length() + 1;
-                            while (continuationBytes > budget.maxEventBytes() && continuation.size() > 1) {
-                                String dropped = continuation.removeFirst();
-                                continuationBytes -= dropped.length() + 1;
-                                continuationTruncated = true;
-                            }
-                        }
-                    }
-                }
-                carry = lineEnd > 0 ? Arrays.copyOfRange(combined, 0, lineEnd) : new byte[0];
-            }
-
-            if (position == 0 && carry.length > 0 && !budget.stopped() && fileEvents.size() < limit) {
-                String line = decodeLine(carry, 0, carry.length, file.rule().charset());
-                Instant ts = matchRecordStart(line, file.rule().records(), zone);
-                if (ts != null) {
-                    String record = assembleBackwardRecord(line, continuation, continuationTruncated,
-                            budget.maxEventBytes());
-                    if (!ts.isBefore(start) && !ts.isAfter(end) && query.matchesLine(record)) {
-                        fileEvents.add(new LogEvent(toNanos(ts), file.labels(), record, Map.of()));
-                    }
-                }
-            }
-        } catch (NoSuchFileException ignored) {
-            budget.stopRotated();
-        } catch (IOException ignored) {
-            budget.stopIoError();
-        }
-        Collections.reverse(fileEvents);
-        output.addAll(fileEvents);
-    }
-
-    /**
-     * Scans one file forward from byte 0 up to its snapshot size.
-     */
-    private void scanForward(MatchedFile file, DirectoryQuery query, Instant start, Instant end, int limit,
-                             ZoneId zone, ScanBudget budget, List<LogEvent> output) {
-        int fileMatches = 0;
-        Instant earlyStopAfter = end.plusSeconds(OUT_OF_ORDER_TOLERANCE_SECONDS);
-        try (FileChannel channel = FileChannel.open(file.path(), StandardOpenOption.READ)) {
-            long snapshotSize = channel.size();
-            if (snapshotSize <= 0) return;
-
-            long position = 0;
-            byte[] carry = new byte[0];
-            Instant currentTs = null;
-            var currentText = new StringBuilder();
-            boolean currentTruncated = false;
-
-            while (position < snapshotSize && !budget.checkDeadline()) {
-                long remainingBudget = budget.remainingBytes();
-                if (remainingBudget <= 0) {
-                    budget.stopScanBytes();
-                    return;
-                }
-                int toRead = (int) Math.min(Math.min(CHUNK_BYTES, snapshotSize - position), remainingBudget);
-                byte[] chunk = readFully(channel, position, toRead);
-                if (chunk == null) {
-                    budget.stopTruncated();
-                    break;
-                }
-                budget.consumeBytes(chunk.length);
-                position += chunk.length;
-
-                byte[] combined = carry.length == 0 ? chunk : concat(carry, chunk);
-                int lineStart = 0;
-                for (int i = 0; i < combined.length; i++) {
-                    if (combined[i] == '\n') {
-                        String line = decodeLine(combined, lineStart, i, file.rule().charset());
-                        lineStart = i + 1;
-                        Instant ts = matchRecordStart(line, file.rule().records(), zone);
-                        if (ts != null) {
-                            if (currentTs != null) {
-                                if (emitForward(currentTs, currentText, currentTruncated, budget.maxEventBytes(),
-                                        file.labels(), query, start, end, output)) {
-                                    fileMatches++;
-                                    if (fileMatches >= limit) return;
+                            } else {
+                                continuation.addLast(line);
+                                continuationBytes += line.length() + 1;
+                                while (continuationBytes > budget.maxEventBytes() && continuation.size() > 1) {
+                                    String dropped = continuation.removeFirst();
+                                    continuationBytes -= dropped.length() + 1;
+                                    continuationTruncated = true;
                                 }
-                                if (currentTs.isAfter(earlyStopAfter)) return;
                             }
-                            currentTs = ts;
-                            currentText.setLength(0);
-                            currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
-                        } else if (currentTs != null && !currentTruncated) {
-                            currentText.append('\n');
-                            currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
                         }
                     }
+                    carry = lineEnd > 0 ? Arrays.copyOfRange(combined, 0, lineEnd) : new byte[0];
                 }
-                carry = lineStart < combined.length ? Arrays.copyOfRange(combined, lineStart, combined.length) : new byte[0];
-            }
 
-            if (position == snapshotSize && carry.length > 0 && !budget.stopped()) {
-                String line = decodeLine(carry, 0, carry.length, file.rule().charset());
-                Instant ts = matchRecordStart(line, file.rule().records(), zone);
-                if (ts != null) {
-                    if (currentTs != null) {
-                        if (emitForward(currentTs, currentText, currentTruncated, budget.maxEventBytes(),
-                                file.labels(), query, start, end, output)) {
-                            fileMatches++;
-                            if (fileMatches >= limit) return;
+                if (position == 0 && carry.length > 0 && !budget.stopped() && fileEvents.size() < limit) {
+                    String line = decodeLine(carry, 0, carry.length, file.rule().charset());
+                    Instant ts = matchRecordStart(line, file.rule().records(), zone);
+                    if (ts != null) {
+                        String record = assembleBackwardRecord(line, continuation, continuationTruncated,
+                                budget.maxEventBytes());
+                        if (!ts.isBefore(start) && !ts.isAfter(end) && query.matchesLine(record)) {
+                            fileEvents.add(new LogEvent(toNanos(ts), file.labels(), record, Map.of()));
                         }
                     }
-                    currentTs = ts;
-                    currentText.setLength(0);
-                    currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
-                } else if (currentTs != null && !currentTruncated) {
-                    currentText.append('\n');
-                    currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
                 }
+            } catch (NoSuchFileException ignored) {
+                budget.stopRotated();
+            } catch (IOException ignored) {
+                budget.stopIoError();
             }
-            if (currentTs != null && !budget.stopped() && fileMatches < limit) {
-                emitForward(currentTs, currentText, currentTruncated, budget.maxEventBytes(),
-                        file.labels(), query, start, end, output);
-            }
-        } catch (NoSuchFileException ignored) {
-            budget.stopRotated();
-        } catch (IOException ignored) {
-            budget.stopIoError();
+            Collections.reverse(fileEvents);
+            output.addAll(fileEvents);
         }
-    }
 
-    private void streamForward(MatchedFile file, DirectoryQuery query, Instant start, Instant end,
-                               ZoneId zone, ScanBudget budget, BiConsumer<Instant, Map<String, String>> consumer) {
-        Instant earlyStopAfter = end.plusSeconds(OUT_OF_ORDER_TOLERANCE_SECONDS);
-        try (FileChannel channel = FileChannel.open(file.path(), StandardOpenOption.READ)) {
-            long snapshotSize = channel.size();
-            if (snapshotSize <= 0) return;
+        /**
+         * Scans one file forward from byte 0 up to its snapshot size.
+         */
+        private void scanForward(MatchedFile file, DirectoryQuery query, Instant start, Instant end, int limit,
+                                 ZoneId zone, ScanBudget budget, List<LogEvent> output) {
+            int fileMatches = 0;
+            Instant earlyStopAfter = end.plusSeconds(OUT_OF_ORDER_TOLERANCE_SECONDS);
+            try (FileChannel channel = access.openRead(file.fileName())) {
+                long snapshotSize = channel.size();
+                if (snapshotSize <= 0) return;
 
-            long position = 0;
-            byte[] carry = new byte[0];
-            Instant currentTs = null;
-            var currentText = new StringBuilder();
-            boolean currentTruncated = false;
+                long position = 0;
+                byte[] carry = new byte[0];
+                Instant currentTs = null;
+                var currentText = new StringBuilder();
+                boolean currentTruncated = false;
 
-            while (position < snapshotSize && !budget.checkDeadline()) {
-                long remainingBudget = budget.remainingBytes();
-                if (remainingBudget <= 0) {
-                    budget.stopScanBytes();
-                    return;
-                }
-                int toRead = (int) Math.min(Math.min(CHUNK_BYTES, snapshotSize - position), remainingBudget);
-                byte[] chunk = readFully(channel, position, toRead);
-                if (chunk == null) {
-                    budget.stopTruncated();
-                    break;
-                }
-                budget.consumeBytes(chunk.length);
-                position += chunk.length;
+                while (position < snapshotSize && !budget.checkDeadline()) {
+                    long remainingBudget = budget.remainingBytes();
+                    if (remainingBudget <= 0) {
+                        budget.stopScanBytes();
+                        return;
+                    }
+                    int toRead = (int) Math.min(Math.min(CHUNK_BYTES, snapshotSize - position), remainingBudget);
+                    byte[] chunk = readFully(channel, position, toRead);
+                    if (chunk == null) {
+                        budget.stopTruncated();
+                        break;
+                    }
+                    budget.consumeBytes(chunk.length);
+                    position += chunk.length;
 
-                byte[] combined = carry.length == 0 ? chunk : concat(carry, chunk);
-                int lineStart = 0;
-                for (int i = 0; i < combined.length; i++) {
-                    if (combined[i] == '\n') {
-                        String line = decodeLine(combined, lineStart, i, file.rule().charset());
-                        lineStart = i + 1;
-                        Instant ts = matchRecordStart(line, file.rule().records(), zone);
-                        if (ts != null) {
-                            if (currentTs != null) {
-                                if (!currentTs.isBefore(start) && !currentTs.isAfter(end)
-                                        && query.matchesLine(finalizeText(currentText, currentTruncated, budget.maxEventBytes()))) {
-                                    consumer.accept(currentTs, file.labels());
+                    byte[] combined = carry.length == 0 ? chunk : concat(carry, chunk);
+                    int lineStart = 0;
+                    for (int i = 0; i < combined.length; i++) {
+                        if (combined[i] == '\n') {
+                            String line = decodeLine(combined, lineStart, i, file.rule().charset());
+                            lineStart = i + 1;
+                            Instant ts = matchRecordStart(line, file.rule().records(), zone);
+                            if (ts != null) {
+                                if (currentTs != null) {
+                                    if (emitForward(currentTs, currentText, currentTruncated, budget.maxEventBytes(),
+                                            file.labels(), query, start, end, output)) {
+                                        fileMatches++;
+                                        if (fileMatches >= limit) return;
+                                    }
+                                    if (currentTs.isAfter(earlyStopAfter)) return;
                                 }
-                                if (currentTs.isAfter(earlyStopAfter)) return;
+                                currentTs = ts;
+                                currentText.setLength(0);
+                                currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
+                            } else if (currentTs != null && !currentTruncated) {
+                                currentText.append('\n');
+                                currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
                             }
-                            currentTs = ts;
-                            currentText.setLength(0);
-                            currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
-                        } else if (currentTs != null && !currentTruncated) {
-                            currentText.append('\n');
-                            currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
                         }
                     }
+                    carry = lineStart < combined.length ? Arrays.copyOfRange(combined, lineStart, combined.length) : new byte[0];
                 }
-                carry = lineStart < combined.length ? Arrays.copyOfRange(combined, lineStart, combined.length) : new byte[0];
-            }
 
-            if (position == snapshotSize && carry.length > 0 && !budget.stopped()) {
-                String line = decodeLine(carry, 0, carry.length, file.rule().charset());
-                Instant ts = matchRecordStart(line, file.rule().records(), zone);
-                if (ts != null) {
-                    if (currentTs != null && !currentTs.isBefore(start) && !currentTs.isAfter(end)
-                            && query.matchesLine(finalizeText(currentText, currentTruncated, budget.maxEventBytes()))) {
-                        consumer.accept(currentTs, file.labels());
+                if (position == snapshotSize && carry.length > 0 && !budget.stopped()) {
+                    String line = decodeLine(carry, 0, carry.length, file.rule().charset());
+                    Instant ts = matchRecordStart(line, file.rule().records(), zone);
+                    if (ts != null) {
+                        if (currentTs != null) {
+                            if (emitForward(currentTs, currentText, currentTruncated, budget.maxEventBytes(),
+                                    file.labels(), query, start, end, output)) {
+                                fileMatches++;
+                                if (fileMatches >= limit) return;
+                            }
+                        }
+                        currentTs = ts;
+                        currentText.setLength(0);
+                        currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
+                    } else if (currentTs != null && !currentTruncated) {
+                        currentText.append('\n');
+                        currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
                     }
-                    currentTs = ts;
-                    currentText.setLength(0);
-                    currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
-                } else if (currentTs != null && !currentTruncated) {
-                    currentText.append('\n');
-                    currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
                 }
+                if (currentTs != null && !budget.stopped() && fileMatches < limit) {
+                    emitForward(currentTs, currentText, currentTruncated, budget.maxEventBytes(),
+                            file.labels(), query, start, end, output);
+                }
+            } catch (NoSuchFileException ignored) {
+                budget.stopRotated();
+            } catch (IOException ignored) {
+                budget.stopIoError();
             }
-            if (currentTs != null && !budget.stopped() && !currentTs.isBefore(start) && !currentTs.isAfter(end)
-                    && query.matchesLine(finalizeText(currentText, currentTruncated, budget.maxEventBytes()))) {
-                consumer.accept(currentTs, file.labels());
+        }
+
+        private void streamForward(MatchedFile file, DirectoryQuery query, Instant start, Instant end,
+                                   ZoneId zone, ScanBudget budget, BiConsumer<Instant, Map<String, String>> consumer) {
+            Instant earlyStopAfter = end.plusSeconds(OUT_OF_ORDER_TOLERANCE_SECONDS);
+            try (FileChannel channel = access.openRead(file.fileName())) {
+                long snapshotSize = channel.size();
+                if (snapshotSize <= 0) return;
+
+                long position = 0;
+                byte[] carry = new byte[0];
+                Instant currentTs = null;
+                var currentText = new StringBuilder();
+                boolean currentTruncated = false;
+
+                while (position < snapshotSize && !budget.checkDeadline()) {
+                    long remainingBudget = budget.remainingBytes();
+                    if (remainingBudget <= 0) {
+                        budget.stopScanBytes();
+                        return;
+                    }
+                    int toRead = (int) Math.min(Math.min(CHUNK_BYTES, snapshotSize - position), remainingBudget);
+                    byte[] chunk = readFully(channel, position, toRead);
+                    if (chunk == null) {
+                        budget.stopTruncated();
+                        break;
+                    }
+                    budget.consumeBytes(chunk.length);
+                    position += chunk.length;
+
+                    byte[] combined = carry.length == 0 ? chunk : concat(carry, chunk);
+                    int lineStart = 0;
+                    for (int i = 0; i < combined.length; i++) {
+                        if (combined[i] == '\n') {
+                            String line = decodeLine(combined, lineStart, i, file.rule().charset());
+                            lineStart = i + 1;
+                            Instant ts = matchRecordStart(line, file.rule().records(), zone);
+                            if (ts != null) {
+                                if (currentTs != null) {
+                                    if (!currentTs.isBefore(start) && !currentTs.isAfter(end)
+                                            && query.matchesLine(finalizeText(currentText, currentTruncated, budget.maxEventBytes()))) {
+                                        consumer.accept(currentTs, file.labels());
+                                    }
+                                    if (currentTs.isAfter(earlyStopAfter)) return;
+                                }
+                                currentTs = ts;
+                                currentText.setLength(0);
+                                currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
+                            } else if (currentTs != null && !currentTruncated) {
+                                currentText.append('\n');
+                                currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
+                            }
+                        }
+                    }
+                    carry = lineStart < combined.length ? Arrays.copyOfRange(combined, lineStart, combined.length) : new byte[0];
+                }
+
+                if (position == snapshotSize && carry.length > 0 && !budget.stopped()) {
+                    String line = decodeLine(carry, 0, carry.length, file.rule().charset());
+                    Instant ts = matchRecordStart(line, file.rule().records(), zone);
+                    if (ts != null) {
+                        if (currentTs != null && !currentTs.isBefore(start) && !currentTs.isAfter(end)
+                                && query.matchesLine(finalizeText(currentText, currentTruncated, budget.maxEventBytes()))) {
+                            consumer.accept(currentTs, file.labels());
+                        }
+                        currentTs = ts;
+                        currentText.setLength(0);
+                        currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
+                    } else if (currentTs != null && !currentTruncated) {
+                        currentText.append('\n');
+                        currentTruncated = appendCapped(currentText, line, budget.maxEventBytes());
+                    }
+                }
+                if (currentTs != null && !budget.stopped() && !currentTs.isBefore(start) && !currentTs.isAfter(end)
+                        && query.matchesLine(finalizeText(currentText, currentTruncated, budget.maxEventBytes()))) {
+                    consumer.accept(currentTs, file.labels());
+                }
+            } catch (NoSuchFileException ignored) {
+                budget.stopRotated();
+            } catch (IOException ignored) {
+                budget.stopIoError();
             }
-        } catch (NoSuchFileException ignored) {
-            budget.stopRotated();
-        } catch (IOException ignored) {
-            budget.stopIoError();
+        }
+
+        @Override
+        public void close() {
+            access.close();
         }
     }
 
@@ -584,7 +617,7 @@ public final class DirectoryLogReader {
                 .add(BigInteger.valueOf(instant.getNano())).toString();
     }
 
-    private record MatchedFile(Path path, String fileName, DirectoryFileRule rule,
+    private record MatchedFile(String fileName, DirectoryFileRule rule,
                                Map<String, String> labels, long lastModifiedMillis) {
     }
 

@@ -21,6 +21,8 @@ dependencies {
     implementation(libs.spring.boot.starter)
     implementation(libs.spring.boot.starter.aspectj)
     implementation(libs.spring.ai.mcp.server)
+    implementation(libs.sshd.core)
+    implementation(libs.sshd.sftp)
     testImplementation(libs.spring.boot.starter.test)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

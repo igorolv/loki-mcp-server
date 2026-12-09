@@ -28,11 +28,11 @@ url is an absolute HTTP/HTTPS URL and may include a path prefix. URL user info, 
 {"type":"BEARER","token":"${LOKI_TOKEN}"}
 ~~~
 
-tenant, when set, is sent as X-Scope-OrgID. ${VARIABLE} substitution is supported in url, credentials, tenant, directory, formatFile and exportRoots; exportFormat is literal. It happens once without shell evaluation; an unset or malformed variable stops startup. Do not commit real credentials or internal addresses.
+tenant, when set, is sent as X-Scope-OrgID. ${VARIABLE} substitution is supported in url, credentials, tenant, directory, sshTargets string fields, formatFile and exportRoots; exportFormat is literal. It happens once without shell evaluation; an unset or malformed variable stops startup. Do not commit real credentials or internal addresses.
 
 ## Directory connections
 
-A connection may set `"type": "directory"` (default is `"loki"`) to read local log files directly without Loki or Docker. It uses `directory` and `files` instead of `url`, `auth` and `tenant`. The directory path stays out of diagnostics and `listConnections`.
+A connection may set `"type": "directory"` (default is `"loki"`) to read log files directly without Loki or Docker, either from a local path or over SSH. It uses `directory` and `files` instead of `url`, `auth` and `tenant`. The directory path stays out of diagnostics and `listConnections`.
 
 Each entry in `files` defines:
 - `glob`: filename glob within `directory` (no path separators or `..`, e.g. `"DefaultServer.log*"` or `"*.out*"`).
@@ -40,6 +40,46 @@ Each entry in `files` defines:
 - `records`: ordered list of record-start rules; the first match starts a new event and lines between matches stay in the same multiline event (including stack traces). Each rule sets `startPattern` (Java regex), `timestampType` (`"epochMillis"`, `"isoOffset"`, or `"pattern"`), `timestampGroup` (named group in `startPattern`), and `timestampPattern` (required only for `"pattern"`, parsed with `Locale.ROOT` and the connection timezone when no offset is present).
 
 Directory connections support the five MCP tools with a LogQL subset: a stream selector on `file` (`=`, `!=`, `=~`, `!~`) and optional line filters (`|=`, `!=`, `|~`, `!~`). Unsupported LogQL stages (`| json`, `| logfmt`, `| line_format`, `or`, metric queries) return `INVALID_ARGUMENT`. When scanning stops early due to `maxScanBytes`, `requestTimeoutMs`, or concurrent file truncation/rotation, `queryLogs`, `countLogs` and `exportLogs` state this explicitly.
+
+### SSH directory connections
+
+A directory connection may read the same file rules over SSH by referencing a named target in the top-level `sshTargets` object. The target profile and the remote path stay out of `listConnections`, tool responses and diagnostics.
+
+~~~json
+{
+  "sshTargets": {
+    "remote": {
+      "host": "${REMOTE_SSH_HOST}",
+      "port": 22,
+      "user": "${REMOTE_SSH_USER}",
+      "password": "${REMOTE_SSH_PASSWORD}",
+      "knownHosts": "${REMOTE_KNOWN_HOSTS}"
+    }
+  },
+  "connections": {
+    "remote-rtk": {
+      "type": "directory",
+      "ssh": "remote",
+      "directory": "/opt/app/servers/RTK-Dev/logs",
+      "limits": {"maxScanBytes": 16777216},
+      "files": [{"glob": "RTK-Dev.log*", "records": [{"startPattern": "^####<[^>]+>.*<(?<epochMs>\\d{13})>", "timestampType": "epochMillis", "timestampGroup": "epochMs"}]}]
+    }
+  }
+}
+~~~
+
+The target fields are:
+
+- `host`, `port` (default 22) and `user`.
+- `password`: the only authentication method in this version. Use an environment variable; a plaintext password in the file is never acceptable.
+- `knownHosts`: optional local path to an OpenSSH known_hosts file. A relative path resolves against the connections file.
+- `hostKey`: optional SHA256 fingerprint such as `SHA256:AbCd...`. At least one of `knownHosts` and `hostKey` is required. When both are set, both must match.
+
+`ssh` on a `directory` connection is the name of an `sshTargets` entry. The remote `directory` must be an absolute POSIX path without `.` or `..` segments. `files`, `charset`, `records`, `formatFile`, `timezone`, `serviceLabels` and limits keep their usual meaning. Local directory connections omit `ssh` and are unchanged. The server does not read `~/.ssh/config`; `host`, `port` and `user` come only from `sshTargets`.
+
+Access is read-only SFTP: the server lists the directory, stats regular files and opens them for reading. It does not run remote shell commands and does not upload, rename or delete. One SSH session is used for one tool call; `exportLogs` reuses it across pages. `connectTimeoutMs` bounds connect and authentication; `requestTimeoutMs` bounds each read and the scan deadline. A remote scan is network-bound: the default 64 MiB `maxScanBytes` may exceed a 30-second request, so set `maxScanBytes` per connection after measuring the link. The remote connections in [examples/connections.json](../examples/connections.json) use 16 MiB.
+
+Get a fingerprint with `ssh-keyscan -t rsa <host> | ssh-keygen -lf -`, or run SSH once and copy the SHA256 value. The server deliberately accepts the legacy `ssh-rsa` host key type needed by older WebLogic hosts; known_hosts or fingerprint verification still pins the host. `org.apache.sshd` logging is disabled by the server because it can contain hosts, paths and key material.
 
 ## Export roots
 
@@ -81,8 +121,8 @@ All fields in a connection's limits object are optional:
 
 | Field | Default | Meaning |
 |---|---:|---|
-| connectTimeoutMs | 5000 | HTTP connection timeout |
-| requestTimeoutMs | 30000 | One Loki request timeout |
+| connectTimeoutMs | 5000 | HTTP connection or SSH connect/authentication timeout |
+| requestTimeoutMs | 30000 | One Loki request or SSH read timeout |
 | maxHttpResponseBytes | 8388608 | One Loki response body |
 | maxResponseBytes | 65536 | One MCP response; minimum 1024 |
 | maxEntries | 1000 | Maximum query page |
@@ -94,7 +134,7 @@ All fields in a connection's limits object are optional:
 | maxExportLines | 500000 | Export stop after this many lines |
 | maxExportBytes | 268435456 | Export stop after this many bytes |
 | maxExportDurationMs | 25000 | Total exportLogs duration; a request uses only the remaining time |
-| maxScanBytes | 67108864 | Maximum bytes scanned per directory request (64 MiB) |
+| maxScanBytes | 67108864 | Maximum bytes scanned per directory request, local or SSH (64 MiB) |
 | maxEventBytes | 524288 | Maximum size of one multiline directory event (512 KiB) |
 
 Every limit must be a positive integer; maxResponseBytes must be at least 1024. The tool text budget reserves 512 bytes of maxResponseBytes for the JSON-RPC envelope. A file over 1 MiB, duplicate keys, unknown fields, wrong types or invalid values stop startup. The error is a safe CONFIGURATION_ERROR without source text. The [example connection file](../examples/connections.json) shows several stands.
