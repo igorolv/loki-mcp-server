@@ -31,12 +31,14 @@ final class LocalDirectoryAccess implements DirectoryAccess {
             for (Path entry : listing.toList()) {
                 if (!Files.isRegularFile(entry)) continue;
                 long modified = 0L;
+                long size = -1L;
                 try {
                     modified = Files.getLastModifiedTime(entry).toMillis();
+                    size = Files.size(entry);
                 } catch (IOException ignored) {
-                    // The file name still participates; mtime 0 only affects scan order.
+                    // The file name still participates; unknown metadata only affects ordering and display.
                 }
-                entries.add(new Entry(entry.getFileName().toString(), modified));
+                entries.add(new Entry(entry.getFileName().toString(), modified, size));
             }
         }
         return entries;

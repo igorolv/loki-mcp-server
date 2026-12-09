@@ -24,7 +24,7 @@ interface DirectoryAccess extends AutoCloseable {
     @Override
     void close();
 
-    record Entry(String name, long lastModifiedMillis) {
+    record Entry(String name, long lastModifiedMillis, long sizeBytes) {
     }
 
     static DirectoryAccess open(ConnectionDefinition definition, int timeoutMs) {

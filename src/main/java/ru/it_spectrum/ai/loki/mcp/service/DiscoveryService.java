@@ -9,11 +9,18 @@ import ru.it_spectrum.ai.loki.mcp.client.LokiResponses.SeriesResponse;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionDefinition;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionRegistry;
 import ru.it_spectrum.ai.loki.mcp.connection.DirectorySource;
+import ru.it_spectrum.ai.loki.mcp.directory.DirectoryFileInfo;
 import ru.it_spectrum.ai.loki.mcp.directory.DirectoryLogReader;
 import ru.it_spectrum.ai.loki.mcp.error.ErrorCode;
 
 import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -32,6 +39,10 @@ public class DiscoveryService {
     private static final int MAX_NAMES = 100;
     private static final int MAX_VALUES = 200;
     private static final int MAX_SERIES = 50;
+    private static final int MAX_FILE_DETAILS = 8;
+    private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final String DIRECTORY_LIST_NOTE =
+            "The list is set by the connection files globs; start and end do not filter it.";
     private final ConnectionRegistry registry;
     private final LokiHttpClient client;
     private final DirectoryLogReader directoryReader;
@@ -56,32 +67,53 @@ public class DiscoveryService {
                 || selector.substring(1, selector.length() - 1).isBlank())) {
             throw Errors.invalid("match must be a non-empty LogQL stream selector, e.g. {app=\"api\"}; no line filters.");
         }
+        boolean directory = definition.source() instanceof DirectorySource;
         var range = QueryTime.range(start, end, clock.instant(), definition.timezone(),
-                selector == null ? definition.limits().maxDiscoveryIntervalSeconds()
+                selector == null || directory ? definition.limits().maxDiscoveryIntervalSeconds()
                         : definition.limits().maxSeriesIntervalSeconds());
         String requested = label == null || label.isBlank() ? null : label.strip();
         if (requested != null && !requested.matches("[a-zA-Z_][a-zA-Z0-9_]*")) {
             throw Errors.invalid("label must be a label name, e.g. \"app\".");
         }
-        if (definition.source() instanceof DirectorySource && requested != null && !"file".equals(requested)) {
+        if (directory && requested != null && !"file".equals(requested)) {
             throw Errors.invalid("Directory connections expose only the \"file\" label. Use queryLogs with a line "
                     + "filter such as |= \"ERROR\" to search levels, logger names and messages.");
         }
         if (selector != null) return discoverSeries(definition, range, requested, selector);
-        var values = new TreeSet<>(definition.source() instanceof DirectorySource
-                ? (requested == null ? directoryReader.discoverLabels(definition)
-                : directoryReader.discoverLabelValues(definition, requested))
-                : (requested == null ? client.labels(connection, range.start(), range.end()).values()
-                : client.labelValues(connection, requested, range.start(), range.end()).values()));
+        if (directory) return discoverDirectory(definition, requested);
+        var values = new TreeSet<>(requested == null
+                ? client.labels(connection, range.start(), range.end()).values()
+                : client.labelValues(connection, requested, range.start(), range.end()).values());
         String header = (requested == null ? "Labels" : "Values of " + requested)
                 + " — " + connection + ", " + window(range, definition.timezone()) + ": " + values.size() + ".";
-        var lines = new ArrayList<>(values.stream().limit(requested == null ? MAX_NAMES : MAX_VALUES)
-                .map(value -> truncate(value, 200)).toList());
+        String footer = requested == null
+                ? "Use label=\"<name>\" to list its values; use queryLogs with a LogQL selector to read lines." : "";
+        return boundedValues(definition, header, values, requested == null ? MAX_NAMES : MAX_VALUES, footer);
+    }
+
+    private String discoverDirectory(ConnectionDefinition definition, String requested) {
+        if (requested == null) {
+            var values = new TreeSet<>(directoryReader.discoverLabels(definition));
+            String header = "Labels — " + definition.name() + ": " + values.size() + ".";
+            return boundedValues(definition, header, values, MAX_NAMES,
+                    "Use label=\"file\" to list configured files; use queryLogs with a line filter to read lines.");
+        }
+        var files = directoryReader.discoverFiles(definition);
+        var values = new TreeSet<String>();
+        for (DirectoryFileInfo file : files) values.add(file.name());
+        String header = "Values of file — " + definition.name() + ": " + values.size()
+                + (values.size() == 1 ? " configured file." : " configured files.");
+        return boundedValues(definition, header, values, MAX_VALUES,
+                directoryFilesFooter(files, definition.timezone()));
+    }
+
+    private String boundedValues(ConnectionDefinition definition, String header, TreeSet<String> values,
+                                 int maximum, String completeFooter) {
+        var lines = new ArrayList<>(values.stream().limit(maximum).map(value -> truncate(value, 200)).toList());
         int budget = definition.limits().maxResponseBytes() - ENVELOPE_BYTES;
         while (true) {
             int hidden = values.size() - lines.size();
-            String footer = hidden > 0 ? "(+" + hidden + " more; only the first values are shown)"
-                    : requested == null ? "Use label=\"<name>\" to list its values; use queryLogs with a LogQL selector to read lines." : "";
+            String footer = hidden > 0 ? "(+" + hidden + " more; only the first values are shown)" : completeFooter;
             String text = assemble(header, lines, footer);
             if (bytes(text) <= budget) return text;
             if (lines.isEmpty()) throw Errors.failure(ErrorCode.RESPONSE_BUDGET_EXCEEDED,
@@ -90,11 +122,47 @@ public class DiscoveryService {
         }
     }
 
+    /**
+     * Directory discovery is scoped by the configured file globs, not by start/end. The list still shows the newest
+     * files first with their size and modification time, so the model can choose the active file without a scan.
+     */
+    private String directoryFilesFooter(List<DirectoryFileInfo> files, ZoneId zone) {
+        var text = new StringBuilder(DIRECTORY_LIST_NOTE);
+        var newest = files.stream()
+                .sorted(Comparator.comparingLong(DirectoryFileInfo::lastModifiedMillis).reversed()
+                        .thenComparing(DirectoryFileInfo::name))
+                .limit(MAX_FILE_DETAILS)
+                .toList();
+        if (!newest.isEmpty()) {
+            text.append("\nFiles by last modification, newest first (size, modified, name):");
+            for (DirectoryFileInfo file : newest) {
+                text.append("\n  ").append(fileSize(file.sizeBytes())).append("  ")
+                        .append(fileModified(file.lastModifiedMillis(), zone)).append("  ").append(file.name());
+            }
+            if (files.size() > newest.size()) {
+                text.append("\n  (+").append(files.size() - newest.size()).append(" older files)");
+            }
+        }
+        return text.toString();
+    }
+
+    private static String fileSize(long bytes) {
+        if (bytes < 0) return "?";
+        if (bytes >= 1024L * 1024) return String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
+        if (bytes >= 1024L) return (bytes / 1024L) + " KB";
+        return bytes + " B";
+    }
+
+    private static String fileModified(long millis, ZoneId zone) {
+        if (millis <= 0) return "unknown";
+        return FILE_TIME.format(Instant.ofEpochMilli(millis).atZone(zone));
+    }
+
     private String discoverSeries(ConnectionDefinition definition, QueryTime.Range range, String label, String match) {
         if (definition.source() instanceof DirectorySource) {
             var response = new SeriesResponse(directoryReader.discoverSeries(definition, match));
-            if (label == null) return seriesText(definition, range, response, "found in directory");
-            return scopedValuesText(definition, range, label, response, "found in directory");
+            if (label == null) return seriesText(definition, range, response, "found in directory", true);
+            return scopedValuesText(definition, range, label, response, "found in directory", true);
         }
         SeriesResponse response;
         try {
@@ -111,31 +179,39 @@ public class DiscoveryService {
             }
             throw failure;
         }
-        if (label == null) return seriesText(definition, range, response, "returned by Loki");
-        return scopedValuesText(definition, range, label, response, "returned by Loki");
+        if (label == null) return seriesText(definition, range, response, "returned by Loki", false);
+        return scopedValuesText(definition, range, label, response, "returned by Loki", false);
     }
 
     private String seriesText(ConnectionDefinition definition, QueryTime.Range range, SeriesResponse response,
-                              String origin) {
+                              String origin, boolean directory) {
         var rows = new TreeSet<String>();
         for (Map<String, String> labels : response.labelSets()) rows.add(labelSet(labels));
-        String header = "Series — " + definition.name() + ", " + window(range, definition.timezone())
+        String header = "Series — " + definition.name() + where(range, definition, directory)
                 + ": " + rows.size() + " label sets " + origin + ".";
+        String footer = "Label sets do not count log lines; use countLogs or queryLogs to check lines"
+                + (directory ? "." : " in the window.");
         return boundedSeriesText(definition, header, rows, MAX_SERIES, "label sets " + origin,
-                "Label sets do not count log lines; use countLogs or queryLogs to check lines in the window.");
+                directory ? footer + " " + DIRECTORY_LIST_NOTE : footer);
     }
 
     private String scopedValuesText(ConnectionDefinition definition, QueryTime.Range range, String label,
-                                    SeriesResponse response, String origin) {
+                                    SeriesResponse response, String origin, boolean directory) {
         var values = new TreeSet<String>();
         for (Map<String, String> labels : response.labelSets()) {
             if (labels.containsKey(label)) values.add(quote(labels.get(label)));
         }
-        String header = "Values of " + label + " among series — " + definition.name() + ", "
-                + window(range, definition.timezone()) + ": " + values.size() + " values from "
+        String header = "Values of " + label + " among series — " + definition.name()
+                + where(range, definition, directory) + ": " + values.size() + " values from "
                 + response.labelSets().size() + " label sets " + origin + ".";
+        String footer = "These values describe stream labels, not log-line counts; "
+                + "use countLogs or queryLogs to check lines.";
         return boundedSeriesText(definition, header, values, MAX_VALUES, "values found among the returned label sets",
-                "These values describe stream labels, not log-line counts; use countLogs or queryLogs to check lines.");
+                directory ? footer + " " + DIRECTORY_LIST_NOTE : footer);
+    }
+
+    private static String where(QueryTime.Range range, ConnectionDefinition definition, boolean directory) {
+        return directory ? "" : ", " + window(range, definition.timezone());
     }
 
     private String boundedSeriesText(ConnectionDefinition definition, String header, TreeSet<String> rows,

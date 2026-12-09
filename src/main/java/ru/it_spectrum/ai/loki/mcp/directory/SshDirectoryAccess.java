@@ -140,7 +140,7 @@ final class SshDirectoryAccess implements DirectoryAccess {
                 if (attributes == null) attributes = sftp.lstat(join(name));
                 if (!attributes.isRegularFile()) continue;
                 long modified = attributes.getModifyTime() == null ? 0L : attributes.getModifyTime().toMillis();
-                entries.add(new Entry(name, modified));
+                entries.add(new Entry(name, modified, attributes.getSize()));
             }
             return entries;
         } catch (RuntimeException failure) {

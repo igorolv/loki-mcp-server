@@ -17,7 +17,8 @@ public class DiscoveryTools {
             description = "Discover labels before writing LogQL. Without label or match, list label names; "
                     + "label=\"app\" lists its values. match=\"{app=\\\"api\\\"}\" lists complete stream label sets; "
                     + "add label=\"namespace\" to list namespace values among those sets. "
-                    + "Use a narrow match and time window, then countLogs or queryLogs to check log lines.",
+                    + "A directory connection lists its configured files under label=\"file\" and does not filter them "
+                    + "by the time window. Use a narrow match and time window, then countLogs or queryLogs to check log lines.",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true, openWorldHint = true))
     public String discoverLogs(
             @McpToolParam(description = "Connection name from listConnections") String connection,

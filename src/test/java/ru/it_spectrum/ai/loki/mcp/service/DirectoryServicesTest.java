@@ -114,11 +114,20 @@ class DirectoryServicesTest {
 
             String filesText = discoveryService.discover("sskv-local", "now-10m", "now", "file", null);
             assertTrue(filesText.contains("Values of file — sskv-local"));
+            assertTrue(filesText.contains("1 configured file."));
             assertTrue(filesText.contains("DefaultServer.log"));
+            assertTrue(filesText.contains("The list is set by the connection files globs"));
+            assertTrue(filesText.contains("Files by last modification"));
+            assertFalse(filesText.contains("–"));
 
             String seriesText = discoveryService.discover("sskv-local", "now-10m", "now", null, "{file=~\"DefaultServer.*\"}");
             assertTrue(seriesText.contains("1 label sets found in directory."));
             assertTrue(seriesText.contains("{file=\"DefaultServer.log\"}"));
+            assertTrue(seriesText.contains("start and end do not filter it"));
+
+            String weekSeries = discoveryService.discover("sskv-local", "now-7d", "now", null,
+                    "{file=~\"DefaultServer.*\"}");
+            assertTrue(weekSeries.contains("1 label sets found in directory."));
 
             // countLogs supports total, label, time, and label+time grouping
             var countService = new CountService(registry, client, fixed);
@@ -255,6 +264,13 @@ class DirectoryServicesTest {
                     .count("sskv-dev", "{file=\"RTK-DEV.out\"}", "now-10m", "now", null);
             assertTrue(count.contains("0 lines match"));
             assertTrue(count.contains("no line matched a configured record start"));
+
+            Path exportDir = temp.resolve("exports");
+            Files.createDirectories(exportDir);
+            var exportService = new ExportService(registry, client, new ExportRoots(exportDir, List.of(exportDir)), fixed);
+            String report = exportService.export("sskv-dev", "{file=\"RTK-DEV.out\"}", "now-10m", "now", "raw", null);
+            assertTrue(report.contains("no matching lines, no file written"));
+            assertTrue(report.contains("no line matched a configured record start"));
         }
     }
 

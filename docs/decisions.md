@@ -114,6 +114,10 @@ Apache MINA SSHD 2.20.1 is used rather than an external `ssh` process: it suppor
 
 TOFU is the default because these are internal test stands: the first connection may be vulnerable to a man-in-the-middle, but the accepted key is pinned for later calls. The configured known_hosts file or its parent directory must be writable; otherwise the connection fails rather than silently accepting a key on every call. This adds one local runtime write beside `exportLogs`. `none` is an explicit opt-out for isolated stands and is not suitable for production.
 
+## Directory scan diagnostics and discovery (2026-12-09)
+
+After a live check of the SSH directory connections on asvdev, the user chose four refinements without changing the five-tool catalogue or adding arguments. A configured file that was read but produced no record start is named in the query, count and export result; a wrong `records` pattern no longer looks like an empty file. Directory connections expose only the `file` label, so discoverLogs rejects another label name and countLogs rejects groupBy values other than `file`, `time` and `file,time` instead of returning an empty or `(none)` group. A file whose last modification is older than the window start by the 60-second out-of-order tolerance is skipped and counted in the scan note, so rotated files do not consume `maxScanBytes`. Directory discovery is not time-scoped: `label="file"` lists the configured files with size and modification time, newest first and bounded, and states that `start`/`end` do not filter the list; `match` uses the unscoped seven-day discovery limit because it only filters the configured set.
+
 ## Open items
 
 - Measure the five-tool flow on representative investigations with the intended small model. Compare answer quality, calls, latency and text volume to the older summary flow before adding any interpretation again.

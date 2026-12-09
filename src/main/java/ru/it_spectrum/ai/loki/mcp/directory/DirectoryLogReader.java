@@ -26,7 +26,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
@@ -71,9 +70,9 @@ public final class DirectoryLogReader {
         }
     }
 
-    public List<String> discoverLabelValues(ConnectionDefinition definition, String label) {
+    public List<DirectoryFileInfo> discoverFiles(ConnectionDefinition definition) {
         try (Session session = open(definition, definition.limits().requestTimeoutMs())) {
-            return session.discoverLabelValues(label);
+            return session.discoverFiles();
         }
     }
 
@@ -145,14 +144,11 @@ public final class DirectoryLogReader {
             return List.of("file");
         }
 
-        public List<String> discoverLabelValues(String label) {
+        public List<DirectoryFileInfo> discoverFiles() {
             requireAccessibleDirectory();
-            if (!"file".equals(label)) return List.of();
-            var names = new TreeSet<String>();
-            for (MatchedFile file : listConfiguredFiles()) {
-                names.add(file.fileName());
-            }
-            return List.copyOf(names);
+            return listConfiguredFiles().stream()
+                    .map(file -> new DirectoryFileInfo(file.fileName(), file.sizeBytes(), file.lastModifiedMillis()))
+                    .toList();
         }
 
         public List<Map<String, String>> discoverSeries(String matchSelector) {
@@ -235,7 +231,8 @@ public final class DirectoryLogReader {
                     String name = entry.name();
                     DirectoryFileRule rule = source.ruleFor(name);
                     if (rule == null) continue;
-                    matched.add(new MatchedFile(name, rule, Map.of("file", name), entry.lastModifiedMillis()));
+                    matched.add(new MatchedFile(name, rule, Map.of("file", name), entry.lastModifiedMillis(),
+                            entry.sizeBytes()));
                 }
             } catch (IOException ignored) {
                 throw Errors.failure(ErrorCode.UPSTREAM_UNAVAILABLE,
@@ -254,7 +251,7 @@ public final class DirectoryLogReader {
                     if (rule == null) continue;
                     Map<String, String> labels = Map.of("file", name);
                     if (!query.matchesLabels(labels)) continue;
-                    matched.add(new MatchedFile(name, rule, labels, entry.lastModifiedMillis()));
+                    matched.add(new MatchedFile(name, rule, labels, entry.lastModifiedMillis(), entry.sizeBytes()));
                 }
             } catch (IOException ignored) {
                 throw Errors.failure(ErrorCode.UPSTREAM_UNAVAILABLE,
@@ -653,7 +650,7 @@ public final class DirectoryLogReader {
     }
 
     private record MatchedFile(String fileName, DirectoryFileRule rule,
-                               Map<String, String> labels, long lastModifiedMillis) {
+                               Map<String, String> labels, long lastModifiedMillis, long sizeBytes) {
     }
 
     private static final class FileScan {
