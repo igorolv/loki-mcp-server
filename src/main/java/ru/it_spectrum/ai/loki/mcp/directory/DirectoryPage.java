@@ -6,7 +6,7 @@ import java.util.List;
 
 /**
  * Bounded page returned by {@link DirectoryLogReader}, including whether scanning stopped early due to a limit or
- * concurrent file truncation.
+ * concurrent file truncation, and a non-fatal note for a file whose content matched no record start.
  */
 public record DirectoryPage(List<LogEvent> events, boolean scanLimited, String scanNote) {
     public DirectoryPage {

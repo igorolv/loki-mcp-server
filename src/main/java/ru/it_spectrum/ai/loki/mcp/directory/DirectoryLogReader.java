@@ -133,7 +133,7 @@ public final class DirectoryLogReader {
                         ? collected.subList(collected.size() - limit, collected.size())
                         : collected.subList(0, limit);
             }
-            return new DirectoryPage(result, budget.stopped(), budget.stopNote());
+            return new DirectoryPage(result, budget.stopped(), budget.note());
         }
 
         public List<String> discoverLabels() {
@@ -210,7 +210,7 @@ public final class DirectoryLogReader {
                 });
             }
             return new DirectoryCount(total[0], Map.copyOf(byLabel), byTime, byLabelAndTime,
-                    budget.stopped(), budget.stopNote());
+                    budget.stopped(), budget.note());
         }
 
         private void requireAccessibleDirectory() {
@@ -265,6 +265,7 @@ public final class DirectoryLogReader {
                                   ZoneId zone, ScanBudget budget, List<LogEvent> output) {
             var fileEvents = new ArrayList<LogEvent>();
             Instant earlyStopBefore = start.minusSeconds(OUT_OF_ORDER_TOLERANCE_SECONDS);
+            var scan = new FileScan();
             try (FileChannel channel = access.openRead(file.fileName())) {
                 long snapshotSize = channel.size();
                 if (snapshotSize <= 0) return;
@@ -289,6 +290,7 @@ public final class DirectoryLogReader {
                         break;
                     }
                     budget.consumeBytes(chunk.length);
+                    scan.bytes += chunk.length;
                     position = chunkStart;
 
                     byte[] combined = carry.length == 0 ? chunk : concat(chunk, carry);
@@ -302,6 +304,7 @@ public final class DirectoryLogReader {
                             }
                             Instant ts = matchRecordStart(line, file.rule().records(), zone);
                             if (ts != null) {
+                                scan.records++;
                                 String record = assembleBackwardRecord(line, continuation, continuationTruncated,
                                         budget.maxEventBytes());
                                 continuation.clear();
@@ -339,6 +342,7 @@ public final class DirectoryLogReader {
                     String line = decodeLine(carry, 0, carry.length, file.rule().charset());
                     Instant ts = matchRecordStart(line, file.rule().records(), zone);
                     if (ts != null) {
+                        scan.records++;
                         String record = assembleBackwardRecord(line, continuation, continuationTruncated,
                                 budget.maxEventBytes());
                         if (!ts.isBefore(start) && !ts.isAfter(end) && query.matchesLine(record)) {
@@ -350,6 +354,8 @@ public final class DirectoryLogReader {
                 budget.stopRotated();
             } catch (IOException ignored) {
                 budget.stopIoError();
+            } finally {
+                budget.fileFinished(file.fileName(), scan);
             }
             Collections.reverse(fileEvents);
             output.addAll(fileEvents);
@@ -362,6 +368,7 @@ public final class DirectoryLogReader {
                                  ZoneId zone, ScanBudget budget, List<LogEvent> output) {
             int fileMatches = 0;
             Instant earlyStopAfter = end.plusSeconds(OUT_OF_ORDER_TOLERANCE_SECONDS);
+            var scan = new FileScan();
             try (FileChannel channel = access.openRead(file.fileName())) {
                 long snapshotSize = channel.size();
                 if (snapshotSize <= 0) return;
@@ -385,6 +392,7 @@ public final class DirectoryLogReader {
                         break;
                     }
                     budget.consumeBytes(chunk.length);
+                    scan.bytes += chunk.length;
                     position += chunk.length;
 
                     byte[] combined = carry.length == 0 ? chunk : concat(carry, chunk);
@@ -395,6 +403,7 @@ public final class DirectoryLogReader {
                             lineStart = i + 1;
                             Instant ts = matchRecordStart(line, file.rule().records(), zone);
                             if (ts != null) {
+                                scan.records++;
                                 if (currentTs != null) {
                                     if (emitForward(currentTs, currentText, currentTruncated, budget.maxEventBytes(),
                                             file.labels(), query, start, end, output)) {
@@ -419,6 +428,7 @@ public final class DirectoryLogReader {
                     String line = decodeLine(carry, 0, carry.length, file.rule().charset());
                     Instant ts = matchRecordStart(line, file.rule().records(), zone);
                     if (ts != null) {
+                        scan.records++;
                         if (currentTs != null) {
                             if (emitForward(currentTs, currentText, currentTruncated, budget.maxEventBytes(),
                                     file.labels(), query, start, end, output)) {
@@ -442,12 +452,15 @@ public final class DirectoryLogReader {
                 budget.stopRotated();
             } catch (IOException ignored) {
                 budget.stopIoError();
+            } finally {
+                budget.fileFinished(file.fileName(), scan);
             }
         }
 
         private void streamForward(MatchedFile file, DirectoryQuery query, Instant start, Instant end,
                                    ZoneId zone, ScanBudget budget, BiConsumer<Instant, Map<String, String>> consumer) {
             Instant earlyStopAfter = end.plusSeconds(OUT_OF_ORDER_TOLERANCE_SECONDS);
+            var scan = new FileScan();
             try (FileChannel channel = access.openRead(file.fileName())) {
                 long snapshotSize = channel.size();
                 if (snapshotSize <= 0) return;
@@ -471,6 +484,7 @@ public final class DirectoryLogReader {
                         break;
                     }
                     budget.consumeBytes(chunk.length);
+                    scan.bytes += chunk.length;
                     position += chunk.length;
 
                     byte[] combined = carry.length == 0 ? chunk : concat(carry, chunk);
@@ -481,6 +495,7 @@ public final class DirectoryLogReader {
                             lineStart = i + 1;
                             Instant ts = matchRecordStart(line, file.rule().records(), zone);
                             if (ts != null) {
+                                scan.records++;
                                 if (currentTs != null) {
                                     if (!currentTs.isBefore(start) && !currentTs.isAfter(end)
                                             && query.matchesLine(finalizeText(currentText, currentTruncated, budget.maxEventBytes()))) {
@@ -504,6 +519,7 @@ public final class DirectoryLogReader {
                     String line = decodeLine(carry, 0, carry.length, file.rule().charset());
                     Instant ts = matchRecordStart(line, file.rule().records(), zone);
                     if (ts != null) {
+                        scan.records++;
                         if (currentTs != null && !currentTs.isBefore(start) && !currentTs.isAfter(end)
                                 && query.matchesLine(finalizeText(currentText, currentTruncated, budget.maxEventBytes()))) {
                             consumer.accept(currentTs, file.labels());
@@ -524,6 +540,8 @@ public final class DirectoryLogReader {
                 budget.stopRotated();
             } catch (IOException ignored) {
                 budget.stopIoError();
+            } finally {
+                budget.fileFinished(file.fileName(), scan);
             }
         }
 
@@ -621,6 +639,11 @@ public final class DirectoryLogReader {
                                Map<String, String> labels, long lastModifiedMillis) {
     }
 
+    private static final class FileScan {
+        long bytes;
+        int records;
+    }
+
     private static final class ScanBudget {
         private final long maxScanBytes;
         private final int maxEventBytes;
@@ -628,6 +651,8 @@ public final class DirectoryLogReader {
         private final LongSupplier nanoTime;
         private long scannedBytes;
         private String stopNote;
+        private final List<String> unparsedFiles = new ArrayList<>();
+        private int unparsedMore;
 
         ScanBudget(long maxScanBytes, int maxEventBytes, long deadlineNanos, LongSupplier nanoTime) {
             this.maxScanBytes = maxScanBytes;
@@ -687,8 +712,26 @@ public final class DirectoryLogReader {
             return stopNote != null;
         }
 
-        String stopNote() {
-            return stopNote;
+        void fileFinished(String fileName, FileScan scan) {
+            if (scan.bytes <= 0 || scan.records > 0) return;
+            if (unparsedFiles.size() < 3) unparsedFiles.add(fileName);
+            else unparsedMore++;
+        }
+
+        String note() {
+            String info = infoNote();
+            if (stopNote == null) return info.isEmpty() ? null : info;
+            return info.isEmpty() ? stopNote : stopNote + " " + info;
+        }
+
+        private String infoNote() {
+            if (unparsedFiles.isEmpty()) return "";
+            int count = unparsedFiles.size() + unparsedMore;
+            String names = String.join(", ", unparsedFiles);
+            if (unparsedMore > 0) names += " (+" + unparsedMore + " more)";
+            return (count == 1 ? "1 file was" : count + " files were")
+                    + " read but no line matched a configured record start: " + names
+                    + ". Check files[].records for this connection.";
         }
 
         private static String formatBytes(long bytes) {

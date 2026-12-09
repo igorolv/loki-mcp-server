@@ -194,6 +194,56 @@ class DirectoryServicesTest {
     }
 
     @Test
+    void queryAndCountMentionAFileWithoutAnyMatchingRecordStart(@TempDir Path temp) throws Exception {
+        Path logDir = temp.resolve("dev-logs");
+        Files.createDirectories(logDir);
+        Files.writeString(logDir.resolve("RTK-DEV.out"), "plain text without a record start\n",
+                StandardCharsets.UTF_8);
+
+        Path configFile = temp.resolve("connections.json");
+        Files.writeString(configFile, """
+                {
+                  "connections": {
+                    "sskv-dev": {
+                      "type": "directory",
+                      "timezone": "Europe/Moscow",
+                      "directory": "${LOG_DIR}",
+                      "files": [
+                        {
+                          "glob": "*.out*",
+                          "charset": "UTF-8",
+                          "records": [
+                            {
+                              "startPattern": "^(?<ts>\\\\d{4}-\\\\d{2}-\\\\d{2} \\\\d{2}:\\\\d{2}:\\\\d{2})\\\\s+",
+                              "timestampType": "pattern",
+                              "timestampGroup": "ts",
+                              "timestampPattern": "yyyy-MM-dd HH:mm:ss"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+                """, StandardCharsets.UTF_8);
+
+        var config = ConnectionsLoader.loadConfig(configFile, Map.of("LOG_DIR", logDir.toString())::get);
+        var registry = new ConnectionRegistry(config.connections());
+        try (var client = new LokiHttpClient(registry)) {
+            Clock fixed = Clock.fixed(Instant.parse("2026-12-04T13:25:00Z"), ZoneOffset.UTC);
+            String query = new QueryService(registry, client, fixed)
+                    .logs("sskv-dev", "{file=\"RTK-DEV.out\"}", "now-10m", "now", 10, false, "newest");
+            assertTrue(query.contains("no line matched a configured record start"));
+            assertTrue(query.contains("RTK-DEV.out"));
+
+            String count = new CountService(registry, client, fixed)
+                    .count("sskv-dev", "{file=\"RTK-DEV.out\"}", "now-10m", "now", null);
+            assertTrue(count.contains("0 lines match"));
+            assertTrue(count.contains("no line matched a configured record start"));
+        }
+    }
+
+    @Test
     void rejectsInvalidDirectoryConfigurations(@TempDir Path temp) throws Exception {
         // Mixing url and directory
         assertConfigFails(temp.resolve("mixed.json"), """

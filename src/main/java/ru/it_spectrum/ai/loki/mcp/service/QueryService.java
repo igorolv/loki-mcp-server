@@ -157,13 +157,15 @@ public class QueryService {
     private static String pageFooter(List<PageRow> shownRows, int fetched, int shown, boolean atLimit,
                                      boolean oldestFirst, ZoneId zone, boolean scanLimited, String scanNote) {
         if (fetched == 0) {
-            if (scanLimited && scanNote != null) return scanNote;
+            if (scanNote != null) return scanNote;
             return "Try a wider window, inspect labels with discoverLogs, or simplify the LogQL filter.";
         }
-        if (shown == 0) return "";
-        if (!atLimit && shown == fetched && !scanLimited) return "Shown all " + shown + " matching lines.";
+        if (shown == 0) return scanNote == null ? "" : scanNote;
+        if (!atLimit && shown == fetched && !scanLimited) {
+            return (scanNote == null ? "" : scanNote + " ") + "Shown all " + shown + " matching lines.";
+        }
         var footer = new StringBuilder();
-        if (scanLimited && scanNote != null) {
+        if (scanNote != null) {
             footer.append(scanNote).append(' ');
         }
         if (shown < fetched) {

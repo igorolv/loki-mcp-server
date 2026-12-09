@@ -149,6 +149,30 @@ class DirectoryLogReaderTest {
     }
 
     @Test
+    void reportsFileContentWithoutAnyMatchingRecordStart(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("DefaultServer.log"), "plain text\nno timestamp here\n", StandardCharsets.UTF_8);
+
+        var def = directoryConnection(dir,
+                List.of(new DirectoryFileRule("DefaultServer.log", StandardCharsets.UTF_8, List.of(WEBLOGIC_RULE))),
+                ConnectionLimits.DEFAULTS);
+        var reader = new DirectoryLogReader();
+        Instant start = Instant.parse("2026-12-04T13:20:00Z");
+        Instant end = Instant.parse("2026-12-04T13:30:00Z");
+
+        var page = reader.readPage(def, "{file=\"DefaultServer.log\"}", start, end, 10, Direction.BACKWARD, 5_000);
+        assertTrue(page.events().isEmpty());
+        assertFalse(page.scanLimited());
+        assertNotNull(page.scanNote());
+        assertTrue(page.scanNote().contains("no line matched a configured record start"));
+        assertTrue(page.scanNote().contains("DefaultServer.log"));
+
+        var count = reader.count(def, "{file=\"DefaultServer.log\"}", start, end, null, null, null, null, 5_000);
+        assertEquals(0, count.total());
+        assertNotNull(count.scanNote());
+        assertTrue(count.scanNote().contains("no line matched a configured record start"));
+    }
+
+    @Test
     void backwardScanHandlesMultiChunkFilesAndPreservesOrderForSameTimestamp(@TempDir Path dir) throws Exception {
         var sb = new StringBuilder();
         long base = 1796390000000L;

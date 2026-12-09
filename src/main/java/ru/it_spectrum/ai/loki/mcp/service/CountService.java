@@ -191,7 +191,10 @@ public class CountService {
     }
 
     private static String countLead(long total, String where, boolean scanLimited, String scanNote) {
-        if (!scanLimited) return total + " lines match " + where + ".";
+        if (!scanLimited) {
+            String text = total + " lines match " + where + ".";
+            return scanNote == null ? text : text + " " + scanNote;
+        }
         String note = scanNote == null ? "Scan stopped early." : scanNote;
         return "Incomplete count (" + note + ") At least " + total + " lines match " + where + ".";
     }
