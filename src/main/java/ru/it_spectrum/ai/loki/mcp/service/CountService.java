@@ -120,6 +120,13 @@ public class CountService {
 
     private String countDirectory(ConnectionDefinition definition, String query, QueryTime.Range range, ZoneId zone,
                                   String where, String groupBy, String grouping, String timeLabel, String stepText) {
+        if (!grouping.equals("time") && groupBy != null && !groupBy.isBlank()) {
+            String label = timeLabel != null ? timeLabel : groupBy.strip();
+            if (!"file".equals(label)) {
+                throw Errors.invalid("Directory connections can group only by \"file\", \"time\" or \"file,time\"; "
+                        + "level and other line fields are not labels. Use a line filter to select lines.");
+            }
+        }
         int timeoutMs = definition.limits().requestTimeoutMs();
         int budget = definition.limits().maxResponseBytes() - ENVELOPE_BYTES;
         if (groupBy == null || groupBy.isBlank()) {

@@ -140,6 +140,21 @@ class DirectoryServicesTest {
                     "now-10m", "now", "file,time", "5m");
             assertTrue(byFileAndTime.contains("By file and time"));
             assertTrue(byFileAndTime.contains("DefaultServer.log"));
+
+            var badLabel = assertThrows(LokiOperationException.class,
+                    () -> discoveryService.discover("sskv-local", "now-10m", "now", "level", null));
+            assertEquals(ErrorCode.INVALID_ARGUMENT, badLabel.error().code());
+            assertTrue(badLabel.error().text().contains("only the \"file\" label"));
+
+            var badGroup = assertThrows(LokiOperationException.class,
+                    () -> countService.count("sskv-local", "{file=\"DefaultServer.log\"}", "now-10m", "now", "level"));
+            assertEquals(ErrorCode.INVALID_ARGUMENT, badGroup.error().code());
+            assertTrue(badGroup.error().text().contains("can group only by \"file\""));
+
+            var badGroupTime = assertThrows(LokiOperationException.class,
+                    () -> countService.count("sskv-local", "{file=\"DefaultServer.log\"}", "now-10m", "now",
+                            "level,time", "5m"));
+            assertEquals(ErrorCode.INVALID_ARGUMENT, badGroupTime.error().code());
         }
     }
 

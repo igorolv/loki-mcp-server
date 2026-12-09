@@ -63,6 +63,10 @@ public class DiscoveryService {
         if (requested != null && !requested.matches("[a-zA-Z_][a-zA-Z0-9_]*")) {
             throw Errors.invalid("label must be a label name, e.g. \"app\".");
         }
+        if (definition.source() instanceof DirectorySource && requested != null && !"file".equals(requested)) {
+            throw Errors.invalid("Directory connections expose only the \"file\" label. Use queryLogs with a line "
+                    + "filter such as |= \"ERROR\" to search levels, logger names and messages.");
+        }
         if (selector != null) return discoverSeries(definition, range, requested, selector);
         var values = new TreeSet<>(definition.source() instanceof DirectorySource
                 ? (requested == null ? directoryReader.discoverLabels(definition)
