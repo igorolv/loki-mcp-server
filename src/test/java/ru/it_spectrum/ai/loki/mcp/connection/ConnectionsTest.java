@@ -71,13 +71,119 @@ class ConnectionsTest {
             case "LOKI_DEV_URL", "LOKI_TST_URL", "LOKI_URL" -> "http://localhost:3100";
             case "LOKI_TOKEN" -> "sample-token";
             case "LOKI_TENANT" -> "sample-tenant";
+            case "SSKV_LOCAL_LOGS_DIR", "SSKV_DEV_LOGS_DIR" -> directory.toString();
+            case "REMOTE_SSH_HOST" -> "remote.example";
+            case "REMOTE_SSH_USER" -> "reader";
+            case "REMOTE_SSH_PASSWORD" -> "sample-password";
+            case "REMOTE_KNOWN_HOSTS" -> directory.resolve("known_hosts").toString();
+            case "REMOTE_SERVERS_DIR" -> "/opt/app/servers";
             default -> null;
         });
-        assertEquals(4, config.connections().size());
+        assertEquals(8, config.connections().size());
         var dev = config.connections().stream().filter(connection -> connection.name().equals("dev")).findFirst().orElseThrow();
         assertEquals(2, dev.formats().size());
         assertEquals(3, dev.jsonFormats().size());
         assertNotNull(dev.framePattern());
+        var sskvLocal = config.connections().stream().filter(c -> c.name().equals("sskv-local")).findFirst().orElseThrow();
+        var sskvDev = config.connections().stream().filter(c -> c.name().equals("sskv-dev")).findFirst().orElseThrow();
+        assertInstanceOf(DirectorySource.class, sskvLocal.source());
+        assertInstanceOf(DirectorySource.class, sskvDev.source());
+        assertEquals(4, sskvLocal.formats().size());
+        assertEquals(4, sskvDev.formats().size());
+        var remote = config.connections().stream().filter(c -> c.name().equals("remote-rtk")).findFirst().orElseThrow();
+        var remoteSource = assertInstanceOf(DirectorySource.class, remote.source());
+        var location = assertInstanceOf(SshDirectory.class, remoteSource.location());
+        assertEquals("/opt/app/servers/RTK-Dev/logs", location.path());
+        assertEquals("remote.example", location.target().host());
+        assertEquals(HostKeyPolicy.TOFU, location.target().hostKeyPolicy());
+    }
+
+    @Test
+    void loadsSshTargetsAndRemoteDirectoryWithoutLeakingThem() throws Exception {
+        String fingerprint = "SHA256:" + "A".repeat(43);
+        var config = load("""
+                {"sshTargets":{"remote":{"host":"remote.example","port":2222,"user":"oracle",
+                   "password":"${TOKEN}","hostKeyPolicy":"strict","knownHosts":"known_hosts","hostKey":"%s"}},
+                 "connections":{"rtk-dev":{"type":"directory","ssh":"remote",
+                   "description":"Remote RTK","directory":"/opt/logs","timezone":"Europe/Moscow",
+                   "files":[{"glob":"*.out*","records":[{"startPattern":"^(?<ts>\\\\d{4})",
+                   "timestampType":"pattern","timestampGroup":"ts","timestampPattern":"yyyy"}]}]}}}
+                """.formatted(fingerprint));
+        var connection = config.connections().getFirst();
+        var source = assertInstanceOf(DirectorySource.class, connection.source());
+        var remote = assertInstanceOf(SshDirectory.class, source.location());
+        assertEquals("/opt/logs", remote.path());
+        assertEquals("remote.example", remote.target().host());
+        assertEquals(2222, remote.target().port());
+        assertEquals("oracle", remote.target().user());
+        assertEquals("SECRET-token", remote.target().password());
+        assertEquals(directory.resolve("known_hosts").toAbsolutePath().normalize(), remote.target().knownHosts());
+        assertEquals(fingerprint, remote.target().hostKey());
+        assertEquals(HostKeyPolicy.STRICT, remote.target().hostKeyPolicy());
+        String listing = new ConnectionsService(new ConnectionRegistry(config.connections())).list();
+        assertFalse(listing.contains("remote.example"));
+        assertFalse(listing.contains("/opt/logs"));
+        assertFalse(listing.contains("SECRET"));
+    }
+
+    @Test
+    void defaultsToTofuAndAllowsNoHostKeyVerification() throws Exception {
+        var config = load("""
+                {"sshTargets":{
+                   "tofu":{"host":"tofu.example","user":"oracle","password":"${TOKEN}"},
+                   "none":{"host":"none.example","user":"oracle","password":"${TOKEN}","hostKeyPolicy":"none"}},
+                 "connections":{
+                   "tofu":{"type":"directory","ssh":"tofu","directory":"/logs",
+                     "files":[{"glob":"*","records":[{"startPattern":"(?<ts>x)","timestampType":"epochMillis",
+                       "timestampGroup":"ts"}]}]},
+                   "none":{"type":"directory","ssh":"none","directory":"/logs",
+                     "files":[{"glob":"*","records":[{"startPattern":"(?<ts>x)","timestampType":"epochMillis",
+                       "timestampGroup":"ts"}]}]}}}
+                """);
+        var tofu = (SshDirectory) ((DirectorySource) config.connections().getFirst().source()).location();
+        assertEquals(HostKeyPolicy.TOFU, tofu.target().hostKeyPolicy());
+        assertEquals(directory.resolve("known_hosts").toAbsolutePath().normalize(), tofu.target().knownHosts());
+        assertNull(tofu.target().hostKey());
+
+        var none = (SshDirectory) ((DirectorySource) config.connections().get(1).source()).location();
+        assertEquals(HostKeyPolicy.NONE, none.target().hostKeyPolicy());
+        assertNull(none.target().knownHosts());
+        assertNull(none.target().hostKey());
+    }
+
+    @Test
+    void rejectsInvalidSshTargetsAndMixedSourceFields() {
+        for (String json : List.of(
+                "{\"connections\":{\"a\":{\"type\":\"directory\",\"ssh\":\"missing\",\"directory\":\"/x\",\"files\":[]}}}",
+                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\","
+                        + "\"hostKeyPolicy\":\"strict\"}},"
+                        + "\"connections\":{\"a\":{\"type\":\"directory\",\"ssh\":\"a\",\"directory\":\"/x\","
+                        + "\"files\":[{\"glob\":\"*\",\"records\":[{\"startPattern\":\"(?<ts>x)\","
+                        + "\"timestampType\":\"epochMillis\",\"timestampGroup\":\"ts\"}]}]}}}",
+                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\","
+                        + "\"hostKeyPolicy\":\"strict\",\"hostKey\":\"bad\"}},"
+                        + "\"connections\":{\"a\":{\"type\":\"directory\",\"ssh\":\"a\",\"directory\":\"/x\","
+                        + "\"files\":[{\"glob\":\"*\",\"records\":[{\"startPattern\":\"(?<ts>x)\","
+                        + "\"timestampType\":\"epochMillis\",\"timestampGroup\":\"ts\"}]}]}}}",
+                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\","
+                        + "\"hostKeyPolicy\":\"strict\",\"hostKey\":\"SHA256:"
+                        + "A".repeat(43) + "\"}},"
+                        + "\"connections\":{\"a\":{\"type\":\"directory\",\"ssh\":\"a\",\"directory\":\"relative\","
+                        + "\"files\":[{\"glob\":\"*\",\"records\":[{\"startPattern\":\"(?<ts>x)\","
+                        + "\"timestampType\":\"epochMillis\",\"timestampGroup\":\"ts\"}]}]}}}",
+                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\","
+                        + "\"hostKeyPolicy\":\"strict\",\"hostKey\":\"SHA256:"
+                        + "A".repeat(43) + "\"}},"
+                        + "\"connections\":{\"a\":{\"url\":\"http://localhost\",\"ssh\":\"a\"}}}",
+                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\","
+                        + "\"hostKeyPolicy\":\"bogus\"}},"
+                        + "\"connections\":{\"a\":{\"type\":\"directory\",\"ssh\":\"a\",\"directory\":\"/x\","
+                        + "\"files\":[{\"glob\":\"*\",\"records\":[{\"startPattern\":\"(?<ts>x)\","
+                        + "\"timestampType\":\"epochMillis\",\"timestampGroup\":\"ts\"}]}]}}}")) {
+            var error = assertThrows(LokiOperationException.class, () -> load(json));
+            assertEquals(ErrorCode.CONFIGURATION_ERROR, error.error().code());
+            assertFalse(error.toString().contains("SECRET"));
+        }
     }
 
     @Test

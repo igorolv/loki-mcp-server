@@ -1,4 +1,14 @@
 {
+  "sshTargets": {
+    "remote": {
+      "host": "${REMOTE_SSH_HOST}",
+      "port": 22,
+      "user": "${REMOTE_SSH_USER}",
+      "password": "${REMOTE_SSH_PASSWORD}",
+      "hostKeyPolicy": "tofu",
+      "knownHosts": "${REMOTE_KNOWN_HOSTS}"
+    }
+  },
   "connections": {
     "local": {
       "description": "Local test Loki",
@@ -48,6 +58,215 @@
       "limits": {
         "maxEntries": 500
       }
+    },
+    "sskv-local": {
+      "type": "directory",
+      "description": "Local JDeveloper WebLogic logs",
+      "hint": "Local directory logs. Use discoverLogs to list files, then query with {file=\"DefaultServer.log\"} |= \"Exception\" or {file=\"DefaultServer-diagnostic.log\"} |= \"ERROR\".",
+      "timezone": "Europe/Moscow",
+      "directory": "${SSKV_LOCAL_LOGS_DIR}",
+      "serviceLabels": [
+        "file"
+      ],
+      "formatFile": "weblogic-formats.json",
+      "files": [
+        {
+          "glob": "DefaultServer.log*",
+          "charset": "windows-1251",
+          "records": [
+            {
+              "startPattern": "^####<[^>]+>.*<(?<epochMs>\\d{13})>\\s+<",
+              "timestampType": "epochMillis",
+              "timestampGroup": "epochMs"
+            }
+          ]
+        },
+        {
+          "glob": "DefaultServer-diagnostic.log*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^\\[(?<ts>\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}[+-]\\d{2}:\\d{2})\\]\\s+\\[",
+              "timestampType": "isoOffset",
+              "timestampGroup": "ts"
+            }
+          ]
+        }
+      ]
+    },
+    "sskv-dev": {
+      "type": "directory",
+      "description": "Server WebLogic console (.out) and log files",
+      "hint": "Directory of WebLogic .out and .log files. Use discoverLogs to see available file names, then query with {file=~\"(?i).*\\.out.*\"} |= \"Exception\".",
+      "timezone": "Europe/Moscow",
+      "directory": "${SSKV_DEV_LOGS_DIR}",
+      "serviceLabels": [
+        "file"
+      ],
+      "formatFile": "weblogic-formats.json",
+      "files": [
+        {
+          "glob": "*.out*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^(?<ts>\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})\\s+",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "yyyy-MM-dd HH:mm:ss"
+            },
+            {
+              "startPattern": "^<(?<ts>\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2} GMT[+-]\\d{2}:\\d{2})>\\s+<",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "dd.MM.yyyy HH:mm:ss O"
+            },
+            {
+              "startPattern": "^(?<ts>\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2}):\\s+",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "dd.MM.yyyy HH:mm:ss"
+            }
+          ]
+        },
+        {
+          "glob": "*.log*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^####<[^>]+>.*<(?<epochMs>\\d{13})>\\s+<",
+              "timestampType": "epochMillis",
+              "timestampGroup": "epochMs"
+            }
+          ]
+        }
+      ]
+    },
+    "remote-rtk": {
+      "type": "directory",
+      "ssh": "remote",
+      "description": "ASV DEV RTK WebLogic logs over SSH",
+      "hint": "Remote WebLogic logs. discoverLogs lists files. Prefer {file=~\"RTK-Dev.log.*\"} or {file=~\"RTK-Dev-diagnostic.log.*\"} for timestamped records; RTK-Dev.out mixes NodeManager, WebLogic and ADF formats and includes raw startup text.",
+      "timezone": "Europe/Moscow",
+      "directory": "${REMOTE_SERVERS_DIR}/RTK-Dev/logs",
+      "serviceLabels": [
+        "file"
+      ],
+      "formatFile": "weblogic-formats.json",
+      "limits": {
+        "maxScanBytes": 16777216
+      },
+      "files": [
+        {
+          "glob": "RTK-Dev.out*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^<(?<ts>\\d{2}\\.\\d{2}\\.\\d{4} \\d{1,2}:\\d{2}:\\d{2})(?: GMT[+-]\\d{2}:\\d{2})?>",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "dd.MM.yyyy H:mm:ss"
+            },
+            {
+              "startPattern": "^<(?<ts>[A-Z][a-z]{2} [A-Z][a-z]{2} \\d{2} \\d{2}:\\d{2}:\\d{2} GMT[+-]\\d{2}:\\d{2} \\d{4})>",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "EEE MMM dd HH:mm:ss O yyyy"
+            },
+            {
+              "startPattern": "^(?<ts>\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})\\s+",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "yyyy-MM-dd HH:mm:ss"
+            }
+          ]
+        },
+        {
+          "glob": "RTK-Dev.log*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^####<[^>]+>.*<(?<epochMs>\\d{13})>",
+              "timestampType": "epochMillis",
+              "timestampGroup": "epochMs"
+            }
+          ]
+        },
+        {
+          "glob": "RTK-Dev-diagnostic.log*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^\\[(?<ts>\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}[+-]\\d{2}:\\d{2})\\]",
+              "timestampType": "isoOffset",
+              "timestampGroup": "ts"
+            }
+          ]
+        }
+      ]
+    },
+    "remote-ssv": {
+      "type": "directory",
+      "ssh": "remote",
+      "description": "ASV DEV SSV WebLogic logs over SSH",
+      "hint": "Remote WebLogic logs. discoverLogs lists files. Prefer {file=~\"SSV-Dev.log.*\"} or {file=~\"SSV-Dev-diagnostic.log.*\"} for timestamped records; SSV-Dev.out mixes NodeManager, WebLogic and ADF formats and includes raw startup text.",
+      "timezone": "Europe/Moscow",
+      "directory": "${REMOTE_SERVERS_DIR}/SSV-Dev/logs",
+      "serviceLabels": [
+        "file"
+      ],
+      "formatFile": "weblogic-formats.json",
+      "limits": {
+        "maxScanBytes": 16777216
+      },
+      "files": [
+        {
+          "glob": "SSV-Dev.out*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^<(?<ts>\\d{2}\\.\\d{2}\\.\\d{4} \\d{1,2}:\\d{2}:\\d{2})(?: GMT[+-]\\d{2}:\\d{2})?>",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "dd.MM.yyyy H:mm:ss"
+            },
+            {
+              "startPattern": "^<(?<ts>[A-Z][a-z]{2} [A-Z][a-z]{2} \\d{2} \\d{2}:\\d{2}:\\d{2} GMT[+-]\\d{2}:\\d{2} \\d{4})>",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "EEE MMM dd HH:mm:ss O yyyy"
+            },
+            {
+              "startPattern": "^(?<ts>\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})\\s+",
+              "timestampType": "pattern",
+              "timestampGroup": "ts",
+              "timestampPattern": "yyyy-MM-dd HH:mm:ss"
+            }
+          ]
+        },
+        {
+          "glob": "SSV-Dev.log*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^####<[^>]+>.*<(?<epochMs>\\d{13})>",
+              "timestampType": "epochMillis",
+              "timestampGroup": "epochMs"
+            }
+          ]
+        },
+        {
+          "glob": "SSV-Dev-diagnostic.log*",
+          "charset": "UTF-8",
+          "records": [
+            {
+              "startPattern": "^\\[(?<ts>\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}[+-]\\d{2}:\\d{2})\\]",
+              "timestampType": "isoOffset",
+              "timestampGroup": "ts"
+            }
+          ]
+        }
+      ]
     }
   }
 }

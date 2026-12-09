@@ -8,6 +8,7 @@ import ru.it_spectrum.ai.loki.mcp.client.LokiHttpClient;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionDefinition;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionRegistry;
 import ru.it_spectrum.ai.loki.mcp.connection.ExportRoots;
+import ru.it_spectrum.ai.loki.mcp.directory.DirectoryLogReader;
 import ru.it_spectrum.ai.loki.mcp.error.ErrorCode;
 import ru.it_spectrum.ai.loki.mcp.model.LogEvent;
 import ru.it_spectrum.ai.loki.mcp.parser.EventNormalizer;
@@ -68,7 +69,7 @@ public class ExportService {
     ExportService(ConnectionRegistry registry, LokiHttpClient client, ExportRoots roots, Clock clock,
                   LongSupplier nanoTime) {
         this.registry = registry;
-        this.reader = new LogEventReader(client);
+        this.reader = new LogEventReader(client, nanoTime);
         this.roots = roots;
         this.clock = clock;
         this.nanoTime = nanoTime;
@@ -114,8 +115,9 @@ public class ExportService {
         String base = connection + "_" + STAMP.format(window.start().atZone(zone)) + "_" + STAMP.format(window.end().atZone(zone));
         var normalizer = new EventNormalizer(definition.formats(), definition.jsonFormats());
         var run = new Run(definition, query, window, writer, normalizer);
-        try (var file = new ExportFile(target, base)) {
-            run.read(file);
+        try (var file = new ExportFile(target, base);
+             var directorySession = reader.openDirectorySession(definition, null)) {
+            run.read(file, directorySession);
             return report(run, file, definition, writer.name);
         }
     }
@@ -134,7 +136,8 @@ public class ExportService {
         ZoneId zone = definition.timezone();
         String where = run.query.strip() + " — " + connection + ", " + window(run.window, zone);
         if (run.lines == 0) {
-            return "Export of " + where + ": no matching lines, no file written.\n"
+            return "Export of " + where + ": no matching lines, no file written."
+                    + (run.scanNote == null ? "" : " " + run.scanNote) + "\n"
                     + "Try a wider window, inspect labels with discoverLogs, or simplify the LogQL filter.";
         }
         String header = "Export of " + where + ": " + run.lines + (run.lines == 1 ? " line, " : " lines, ") + megabytes(run.bytes)
@@ -142,6 +145,7 @@ public class ExportService {
                 + ", format " + format + ", oldest first.";
         var lines = List.of("File: " + file.path);
         var footer = new StringBuilder();
+        if (run.scanNote != null) footer.append(run.scanNote).append(' ');
         if (run.crowded != null) footer.append(run.crowded).append(' ');
         if (run.stopped != null) {
             footer.append(run.stopped).append(" Continue into another file with start=\"")
@@ -223,6 +227,10 @@ public class ExportService {
          */
         String stopped;
         /**
+         * A non-fatal note from a directory scan, such as a file whose content matched no record start.
+         */
+        String scanNote;
+        /**
          * Set when a nanosecond held more lines than one page and the rest of them could not be read.
          */
         String crowded;
@@ -235,7 +243,7 @@ public class ExportService {
             this.normalizer = normalizer;
         }
 
-        void read(ExportFile file) {
+        void read(ExportFile file, DirectoryLogReader.Session directorySession) {
             var limits = definition.limits();
             int page = limits.maxEntries();
             Instant cursor = window.start();
@@ -246,9 +254,9 @@ public class ExportService {
                         stopAtDeadline();
                         return;
                     }
-                    List<LogEvent> events;
+                    LogEventReader.Page pageResult;
                     try {
-                        events = reader.readPage(definition.name(), query, cursor, window.end(), page,
+                        pageResult = reader.readPage(definition, directorySession, query, cursor, window.end(), page,
                                 LokiHttpClient.Direction.FORWARD, timeoutMs,
                                 "This is a metric expression; exportLogs writes log lines. Pass a log query.");
                     } catch (LokiOperationException tooLarge) {
@@ -256,6 +264,8 @@ public class ExportService {
                         page = Math.max(1, page / 4);
                         continue;
                     }
+                    if (!pageResult.scanLimited() && pageResult.scanNote() != null) scanNote = pageResult.scanNote();
+                    List<LogEvent> events = pageResult.events();
                     int written = 0;
                     long pageBytes = 0;
                     for (var event : events) {
@@ -268,6 +278,13 @@ public class ExportService {
                                     ? limits.maxExportLines() + " lines)." : megabytes(limits.maxExportBytes()) + " MB).");
                             return;
                         }
+                    }
+                    if (pageResult.scanLimited()) {
+                        if (lines == 0) {
+                            throw Errors.failure(ErrorCode.OPERATION_TIMEOUT, pageResult.scanNote());
+                        }
+                        stopped = pageResult.scanNote();
+                        return;
                     }
                     if (events.size() < page) return;
                     long newest = events.getLast().nanos();

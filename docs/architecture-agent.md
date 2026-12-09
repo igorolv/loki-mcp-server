@@ -4,7 +4,7 @@ Read this when locating code, changing package responsibilities, dependencies, t
 
 ## Purpose and source layout
 
-The server is a local stdio MCP interface for investigating Loki logs. The model chooses a connection, discovers labels, counts matches, reads bounded pages and requests a file only when needed. Java does the mechanical work; the model interprets incidents. There is no embedded LLM or project-specific LogQL builder.
+The server is a local stdio MCP interface for reading logs from Loki, local directories and remote directories over SFTP. The model chooses a connection, discovers labels, counts matches, reads bounded pages and requests a file only when needed. Java does the mechanical work; the model interprets incidents. There is no embedded LLM or project-specific LogQL builder.
 
 The package root is `ru.it_spectrum.ai.loki.mcp`:
 
@@ -13,13 +13,14 @@ The package root is `ru.it_spectrum.ai.loki.mcp`:
 | `tools/` | Thin `@McpTool` adapters and `ToolCallDiagnostics`; no query or rendering decisions. |
 | `service/` | Discovery, count, query, export and connection workflows; finished text responses. `LogEventReader` reads one bounded page for query and export. |
 | `client/` | Fixed Loki HTTP read endpoints and `LokiResponses` transport records. No MCP output models or incident interpretation. |
+| `directory/` | Directory backend over local files or read-only SFTP (`DirectoryQuery` LogQL subset parser, `DirectoryLogReader` bounded scanner, `DirectoryAccess`, `DirectoryPage`, `DirectoryCount`). |
 | `model/` | `LogEvent`, one query-result line with its timestamp, result labels and structured metadata. |
 | `parser/` | `EventNormalizer`, format selection and `NormalizedLogEvent`, which retains its source `LogEvent`. |
 | `connection/` | Strict connection loading, per-connection limits, authentication and export destination policy. |
 | `config/` | Spring wiring and stdio server configuration. |
 | `error/` | Controlled error codes and exceptions; lower layers do not depend on `service/`. |
 
-Dependencies flow from tools to services to the client, connection and parser layers. Services do not depend on tool classes. `LokiResponses` are internal transport records; every MCP result is text. See [tool-contracts-agent.md](tool-contracts-agent.md) for the wire boundary and [log-processing-agent.md](log-processing-agent.md) for event flow.
+Dependencies flow from tools to services to the Loki client, directory reader, connection and parser layers. Services do not depend on tool classes. `LokiResponses` are internal transport records; every MCP result is text. See [tool-contracts-agent.md](tool-contracts-agent.md) for the wire boundary and [log-processing-agent.md](log-processing-agent.md) for event flow.
 
 ## Stdio and Spring AI
 

@@ -10,7 +10,7 @@ spring:
         type: SYNC
         stdio: true
         instructions: |
-          Investigate Loki logs with five tools. Choose a stand with listConnections and pass its name as connection.
+          Investigate Loki logs or configured log directories with five tools. Choose a stand with listConnections and pass its name as connection. A directory connection may be local or read over SSH; discoverLogs lists its file label and the hint explains file selectors.
           Use discoverLogs to list label names, then label="..." for values. Add match="{app=\"api\"}" to inspect matching stream label sets, or combine match and label to see values among those sets. Keep match and the window narrow. The connection hint gives useful selectors.
           Pass an explicit LogQL log query to countLogs, queryLogs or exportLogs, for example {app="backend"} |= "ERROR".
           Use countLogs for totals, counts by label or time buckets; groupBy="app,time" and step="1d" give 24-hour app buckets.
