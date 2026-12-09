@@ -95,6 +95,7 @@ class ConnectionsTest {
         var location = assertInstanceOf(SshDirectory.class, remoteSource.location());
         assertEquals("/opt/app/servers/RTK-Dev/logs", location.path());
         assertEquals("remote.example", location.target().host());
+        assertEquals(HostKeyPolicy.TOFU, location.target().hostKeyPolicy());
     }
 
     @Test
@@ -102,7 +103,7 @@ class ConnectionsTest {
         String fingerprint = "SHA256:" + "A".repeat(43);
         var config = load("""
                 {"sshTargets":{"remote":{"host":"remote.example","port":2222,"user":"oracle",
-                   "password":"${TOKEN}","knownHosts":"known_hosts","hostKey":"%s"}},
+                   "password":"${TOKEN}","hostKeyPolicy":"strict","knownHosts":"known_hosts","hostKey":"%s"}},
                  "connections":{"rtk-dev":{"type":"directory","ssh":"remote",
                    "description":"Remote RTK","directory":"/opt/logs","timezone":"Europe/Moscow",
                    "files":[{"glob":"*.out*","records":[{"startPattern":"^(?<ts>\\\\d{4})",
@@ -118,6 +119,7 @@ class ConnectionsTest {
         assertEquals("SECRET-token", remote.target().password());
         assertEquals(directory.resolve("known_hosts").toAbsolutePath().normalize(), remote.target().knownHosts());
         assertEquals(fingerprint, remote.target().hostKey());
+        assertEquals(HostKeyPolicy.STRICT, remote.target().hostKeyPolicy());
         String listing = new ConnectionsService(new ConnectionRegistry(config.connections())).list();
         assertFalse(listing.contains("remote.example"));
         assertFalse(listing.contains("/opt/logs"));
@@ -125,25 +127,59 @@ class ConnectionsTest {
     }
 
     @Test
+    void defaultsToTofuAndAllowsNoHostKeyVerification() throws Exception {
+        var config = load("""
+                {"sshTargets":{
+                   "tofu":{"host":"tofu.example","user":"oracle","password":"${TOKEN}"},
+                   "none":{"host":"none.example","user":"oracle","password":"${TOKEN}","hostKeyPolicy":"none"}},
+                 "connections":{
+                   "tofu":{"type":"directory","ssh":"tofu","directory":"/logs",
+                     "files":[{"glob":"*","records":[{"startPattern":"(?<ts>x)","timestampType":"epochMillis",
+                       "timestampGroup":"ts"}]}]},
+                   "none":{"type":"directory","ssh":"none","directory":"/logs",
+                     "files":[{"glob":"*","records":[{"startPattern":"(?<ts>x)","timestampType":"epochMillis",
+                       "timestampGroup":"ts"}]}]}}}
+                """);
+        var tofu = (SshDirectory) ((DirectorySource) config.connections().getFirst().source()).location();
+        assertEquals(HostKeyPolicy.TOFU, tofu.target().hostKeyPolicy());
+        assertEquals(directory.resolve("known_hosts").toAbsolutePath().normalize(), tofu.target().knownHosts());
+        assertNull(tofu.target().hostKey());
+
+        var none = (SshDirectory) ((DirectorySource) config.connections().get(1).source()).location();
+        assertEquals(HostKeyPolicy.NONE, none.target().hostKeyPolicy());
+        assertNull(none.target().knownHosts());
+        assertNull(none.target().hostKey());
+    }
+
+    @Test
     void rejectsInvalidSshTargetsAndMixedSourceFields() {
         for (String json : List.of(
                 "{\"connections\":{\"a\":{\"type\":\"directory\",\"ssh\":\"missing\",\"directory\":\"/x\",\"files\":[]}}}",
-                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\"}},"
+                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\","
+                        + "\"hostKeyPolicy\":\"strict\"}},"
                         + "\"connections\":{\"a\":{\"type\":\"directory\",\"ssh\":\"a\",\"directory\":\"/x\","
                         + "\"files\":[{\"glob\":\"*\",\"records\":[{\"startPattern\":\"(?<ts>x)\","
                         + "\"timestampType\":\"epochMillis\",\"timestampGroup\":\"ts\"}]}]}}}",
-                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\",\"hostKey\":\"bad\"}},"
+                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\","
+                        + "\"hostKeyPolicy\":\"strict\",\"hostKey\":\"bad\"}},"
                         + "\"connections\":{\"a\":{\"type\":\"directory\",\"ssh\":\"a\",\"directory\":\"/x\","
                         + "\"files\":[{\"glob\":\"*\",\"records\":[{\"startPattern\":\"(?<ts>x)\","
                         + "\"timestampType\":\"epochMillis\",\"timestampGroup\":\"ts\"}]}]}}}",
-                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\",\"hostKey\":\"SHA256:"
+                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\","
+                        + "\"hostKeyPolicy\":\"strict\",\"hostKey\":\"SHA256:"
                         + "A".repeat(43) + "\"}},"
                         + "\"connections\":{\"a\":{\"type\":\"directory\",\"ssh\":\"a\",\"directory\":\"relative\","
                         + "\"files\":[{\"glob\":\"*\",\"records\":[{\"startPattern\":\"(?<ts>x)\","
                         + "\"timestampType\":\"epochMillis\",\"timestampGroup\":\"ts\"}]}]}}}",
-                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\",\"hostKey\":\"SHA256:"
+                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\","
+                        + "\"hostKeyPolicy\":\"strict\",\"hostKey\":\"SHA256:"
                         + "A".repeat(43) + "\"}},"
-                        + "\"connections\":{\"a\":{\"url\":\"http://localhost\",\"ssh\":\"a\"}}}")) {
+                        + "\"connections\":{\"a\":{\"url\":\"http://localhost\",\"ssh\":\"a\"}}}",
+                "{\"sshTargets\":{\"a\":{\"host\":\"h\",\"user\":\"u\",\"password\":\"p\","
+                        + "\"hostKeyPolicy\":\"bogus\"}},"
+                        + "\"connections\":{\"a\":{\"type\":\"directory\",\"ssh\":\"a\",\"directory\":\"/x\","
+                        + "\"files\":[{\"glob\":\"*\",\"records\":[{\"startPattern\":\"(?<ts>x)\","
+                        + "\"timestampType\":\"epochMillis\",\"timestampGroup\":\"ts\"}]}]}}}")) {
             var error = assertThrows(LokiOperationException.class, () -> load(json));
             assertEquals(ErrorCode.CONFIGURATION_ERROR, error.error().code());
             assertFalse(error.toString().contains("SECRET"));

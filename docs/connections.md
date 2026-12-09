@@ -53,6 +53,7 @@ A directory connection may read the same file rules over SSH by referencing a na
       "port": 22,
       "user": "${REMOTE_SSH_USER}",
       "password": "${REMOTE_SSH_PASSWORD}",
+      "hostKeyPolicy": "tofu",
       "knownHosts": "${REMOTE_KNOWN_HOSTS}"
     }
   },
@@ -72,14 +73,20 @@ The target fields are:
 
 - `host`, `port` (default 22) and `user`.
 - `password`: the only authentication method in this version. Use an environment variable; a plaintext password in the file is never acceptable.
-- `knownHosts`: optional local path to an OpenSSH known_hosts file. A relative path resolves against the connections file.
-- `hostKey`: optional SHA256 fingerprint such as `SHA256:AbCd...`. At least one of `knownHosts` and `hostKey` is required. When both are set, both must match.
+- `hostKeyPolicy`: optional, `tofu` by default. The values are:
+  - `tofu` (or `accept-new`): accept an unknown key and append it to `knownHosts`; a changed key is rejected. If `knownHosts` is omitted, `known_hosts` next to `connections.json` is used. The file or its parent directory must be writable.
+  - `strict`: require `knownHosts`, `hostKey`, or both; when both are set, both must match.
+  - `none`: accept any host key and ignore `knownHosts`/`hostKey`. Intended only for isolated test stands; startup logs a warning.
+- `knownHosts`: local path to an OpenSSH known_hosts file. A relative path resolves against the connections file. With `tofu` it is also the file where a first-seen key is stored.
+- `hostKey`: SHA256 fingerprint such as `SHA256:AbCd...`, valid with `strict` only.
+
+`tofu` is the default for the internal test stands. It is not equivalent to a trusted key on the first connection: an attacker answering first would be recorded. Use `strict` with a key obtained from a trusted source for production. `none` removes host authentication entirely and should be used only on an isolated stand.
 
 `ssh` on a `directory` connection is the name of an `sshTargets` entry. The remote `directory` must be an absolute POSIX path without `.` or `..` segments. `files`, `charset`, `records`, `formatFile`, `timezone`, `serviceLabels` and limits keep their usual meaning. Local directory connections omit `ssh` and are unchanged. The server does not read `~/.ssh/config`; `host`, `port` and `user` come only from `sshTargets`.
 
 Access is read-only SFTP: the server lists the directory, stats regular files and opens them for reading. It does not run remote shell commands and does not upload, rename or delete. One SSH session is used for one tool call; `exportLogs` reuses it across pages. `connectTimeoutMs` bounds connect and authentication; `requestTimeoutMs` bounds each read and the scan deadline. A remote scan is network-bound: the default 64 MiB `maxScanBytes` may exceed a 30-second request, so set `maxScanBytes` per connection after measuring the link. The remote connections in [examples/connections.json](../examples/connections.json) use 16 MiB.
 
-Get a fingerprint with `ssh-keyscan -t rsa <host> | ssh-keygen -lf -`, or run SSH once and copy the SHA256 value. The server deliberately accepts the legacy `ssh-rsa` host key type needed by older WebLogic hosts; known_hosts or fingerprint verification still pins the host. `org.apache.sshd` logging is disabled by the server because it can contain hosts, paths and key material.
+Get a fingerprint with `ssh-keyscan -t rsa <host> | ssh-keygen -lf -`, or run SSH once and copy the SHA256 value. The server deliberately accepts the legacy `ssh-rsa` host key type needed by older WebLogic hosts; `strict` and `tofu` still pin the host. `org.apache.sshd` logging is disabled by the server because it can contain hosts, paths and key material.
 
 ## Export roots
 

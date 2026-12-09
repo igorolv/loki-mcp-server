@@ -193,14 +193,33 @@ public final class ConnectionsLoader {
                     || (entry.knownHosts() != null && entry.knownHosts().isBlank())) {
                 throw Errors.configuration();
             }
-            Path knownHosts = entry.knownHosts() == null ? null
-                    : resolvePath(connectionsPath, resolve(entry.knownHosts(), environment));
+            HostKeyPolicy policy = parseHostKeyPolicy(entry.hostKeyPolicy());
+            Path knownHosts = null;
+            String hostKey = null;
+            if (policy != HostKeyPolicy.NONE) {
+                if (entry.knownHosts() == null && policy == HostKeyPolicy.TOFU) {
+                    knownHosts = resolvePath(connectionsPath, "known_hosts");
+                } else if (entry.knownHosts() != null) {
+                    knownHosts = resolvePath(connectionsPath, resolve(entry.knownHosts(), environment));
+                }
+                hostKey = resolve(entry.hostKey(), environment);
+            }
             targets.put(pair.getKey(), new SshTarget(resolve(entry.host(), environment),
                     entry.port() == null ? SshTarget.DEFAULT_PORT : entry.port(),
-                    resolve(entry.user(), environment), resolve(entry.password(), environment), knownHosts,
-                    resolve(entry.hostKey(), environment)));
+                    resolve(entry.user(), environment), resolve(entry.password(), environment), policy, knownHosts,
+                    hostKey));
         }
         return Map.copyOf(targets);
+    }
+
+    private static HostKeyPolicy parseHostKeyPolicy(String value) {
+        if (value == null) return HostKeyPolicy.TOFU;
+        return switch (value) {
+            case "strict" -> HostKeyPolicy.STRICT;
+            case "tofu", "accept-new" -> HostKeyPolicy.TOFU;
+            case "none" -> HostKeyPolicy.NONE;
+            default -> throw Errors.configuration();
+        };
     }
 
     private static ConnectionSource loadSource(Path connectionsPath, Entry entry, Map<String, SshTarget> sshTargets,
@@ -280,8 +299,8 @@ public final class ConnectionsLoader {
                          List<String> serviceLabels, String formatFile, String exportFormat) {
     }
 
-    private record SshTargetEntry(String host, Integer port, String user, String password, String knownHosts,
-                                  String hostKey) {
+    private record SshTargetEntry(String host, Integer port, String user, String password, String hostKeyPolicy,
+                                  String knownHosts, String hostKey) {
     }
 
     private record FileRuleEntry(String glob, String charset, List<RecordRuleEntry> records) {

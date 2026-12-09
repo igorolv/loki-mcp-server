@@ -2,6 +2,7 @@ package ru.it_spectrum.ai.loki.mcp.directory;
 
 import org.apache.sshd.client.SshClient;
 import org.apache.sshd.client.config.hosts.HostConfigEntryResolver;
+import org.apache.sshd.client.keyverifier.AcceptAllServerKeyVerifier;
 import org.apache.sshd.client.keyverifier.KnownHostsServerKeyVerifier;
 import org.apache.sshd.client.keyverifier.RejectAllServerKeyVerifier;
 import org.apache.sshd.client.keyverifier.ServerKeyVerifier;
@@ -18,12 +19,15 @@ import org.apache.sshd.sftp.common.SftpConstants;
 import org.apache.sshd.sftp.common.SftpException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import ru.it_spectrum.ai.loki.mcp.connection.HostKeyPolicy;
 import ru.it_spectrum.ai.loki.mcp.connection.SshDirectory;
 import ru.it_spectrum.ai.loki.mcp.connection.SshTarget;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -48,6 +52,14 @@ final class SshDirectoryAccess implements DirectoryAccess {
     static SshDirectoryAccess open(String connection, SshDirectory remote, int connectTimeoutMs, int readTimeoutMs)
             throws IOException {
         SshTarget target = remote.target();
+        if (target.hostKeyPolicy() == HostKeyPolicy.TOFU) {
+            try {
+                ensureWritableKnownHosts(target.knownHosts());
+            } catch (IOException failure) {
+                log.warn("SSH known_hosts is not writable for connection {}", connection);
+                throw failure;
+            }
+        }
         SshClient client = SshClient.setUpDefaultClient();
         ClientSession session = null;
         SftpClient sftp = null;
@@ -78,6 +90,10 @@ final class SshDirectoryAccess implements DirectoryAccess {
     }
 
     private static ServerKeyVerifier verifier(SshTarget target) {
+        if (target.hostKeyPolicy() == HostKeyPolicy.NONE) return AcceptAllServerKeyVerifier.INSTANCE;
+        if (target.hostKeyPolicy() == HostKeyPolicy.TOFU) {
+            return new KnownHostsServerKeyVerifier(AcceptAllServerKeyVerifier.INSTANCE, target.knownHosts());
+        }
         ServerKeyVerifier knownHosts = target.knownHosts() == null ? null
                 : new KnownHostsServerKeyVerifier(RejectAllServerKeyVerifier.INSTANCE, target.knownHosts());
         ServerKeyVerifier fingerprint = target.hostKey() == null ? null
@@ -86,6 +102,22 @@ final class SshDirectoryAccess implements DirectoryAccess {
         if (fingerprint == null) return knownHosts;
         return (session, address, key) -> knownHosts.verifyServerKey(session, address, key)
                 && fingerprint.verifyServerKey(session, address, key);
+    }
+
+    /**
+     * TOFU is only a trust mechanism if the accepted key can be stored; otherwise every connection would accept anew.
+     */
+    private static void ensureWritableKnownHosts(Path path) throws IOException {
+        if (Files.exists(path)) {
+            if (!Files.isRegularFile(path) || !Files.isWritable(path)) {
+                throw new IOException("SSH known_hosts file is not writable");
+            }
+            return;
+        }
+        Path parent = path.getParent();
+        if (parent == null || !Files.isDirectory(parent) || !Files.isWritable(parent)) {
+            throw new IOException("SSH known_hosts directory is not writable");
+        }
     }
 
     @Override

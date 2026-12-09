@@ -36,7 +36,7 @@ interface DirectoryAccess extends AutoCloseable {
                         timeoutMs);
             } catch (IOException failure) {
                 throw Errors.failure(ErrorCode.UPSTREAM_UNAVAILABLE, "SSH connection \"" + definition.name()
-                        + "\" is unavailable; check the SSH target, host key and credentials.");
+                        + "\" is unavailable; check the SSH target, host key, credentials and known_hosts permissions.");
             }
         }
         throw Errors.configuration();

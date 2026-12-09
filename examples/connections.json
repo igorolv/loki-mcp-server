@@ -5,6 +5,7 @@
       "port": 22,
       "user": "${REMOTE_SSH_USER}",
       "password": "${REMOTE_SSH_PASSWORD}",
+      "hostKeyPolicy": "tofu",
       "knownHosts": "${REMOTE_KNOWN_HOSTS}"
     }
   },

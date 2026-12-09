@@ -15,6 +15,7 @@ import ru.it_spectrum.ai.loki.mcp.connection.ConnectionDefinition;
 import ru.it_spectrum.ai.loki.mcp.connection.ConnectionLimits;
 import ru.it_spectrum.ai.loki.mcp.connection.DirectoryFileRule;
 import ru.it_spectrum.ai.loki.mcp.connection.DirectorySource;
+import ru.it_spectrum.ai.loki.mcp.connection.HostKeyPolicy;
 import ru.it_spectrum.ai.loki.mcp.connection.RecordRule;
 import ru.it_spectrum.ai.loki.mcp.connection.SshDirectory;
 import ru.it_spectrum.ai.loki.mcp.connection.SshTarget;
@@ -95,7 +96,8 @@ class SshDirectoryLogReaderTest {
         Files.writeString(knownHosts, "[127.0.0.1]:" + server.getPort() + " " + PublicKeyEntry.toString(serverKey)
                 + "\n", StandardCharsets.UTF_8);
 
-        var target = new SshTarget("127.0.0.1", server.getPort(), "oracle", "oracle", knownHosts, fingerprint);
+        var target = new SshTarget("127.0.0.1", server.getPort(), "oracle", "oracle", HostKeyPolicy.STRICT,
+                knownHosts, fingerprint);
         var rules = List.of(new DirectoryFileRule("DefaultServer.log*", StandardCharsets.UTF_8,
                 List.of(WEBLOGIC_RULE)));
         var definition = new ConnectionDefinition("remote", "Remote WebLogic", "Hint",
@@ -103,6 +105,40 @@ class SshDirectoryLogReaderTest {
                 List.of("file"), List.of(), List.of(), null, null);
 
         var page = new DirectoryLogReader().readPage(definition, "{file=\"DefaultServer.log\"}",
+                Instant.ofEpochMilli(1796390000000L), Instant.ofEpochMilli(1796390800000L),
+                10, Direction.BACKWARD, 10_000);
+        assertEquals(1, page.events().size());
+    }
+
+    @Test
+    void tofuAcceptsAndStoresTheFirstHostKey() throws Exception {
+        Files.writeString(root.resolve("data").resolve("DefaultServer.log"), """
+                ####<04.12.2026 16:23:08 GMT+03:00> <Info> <Deployer> <HOST> <DefaultServer> <T9> <> <> <ecid> <1796390588438> <BEA-149059> <Модуль запущен>
+                """, StandardCharsets.UTF_8);
+        Path knownHosts = root.resolve("tofu_known_hosts");
+        var target = new SshTarget("127.0.0.1", server.getPort(), "oracle", "oracle", HostKeyPolicy.TOFU,
+                knownHosts, null);
+        var definition = definition(target);
+
+        var page = new DirectoryLogReader().readPage(definition, "{file=\"DefaultServer.log\"}",
+                Instant.ofEpochMilli(1796390000000L), Instant.ofEpochMilli(1796390800000L),
+                10, Direction.BACKWARD, 10_000);
+        assertEquals(1, page.events().size());
+        assertTrue(Files.exists(knownHosts));
+        assertTrue(Files.readString(knownHosts).contains("127.0.0.1"));
+
+        // The second connection must verify against the stored key.
+        assertEquals(List.of("file"), new DirectoryLogReader().discoverLabels(definition));
+    }
+
+    @Test
+    void noneAcceptsAnyHostKey() throws Exception {
+        Files.writeString(root.resolve("data").resolve("DefaultServer.log"), """
+                ####<04.12.2026 16:23:08 GMT+03:00> <Info> <Deployer> <HOST> <DefaultServer> <T9> <> <> <ecid> <1796390588438> <BEA-149059> <Модуль запущен>
+                """, StandardCharsets.UTF_8);
+        var target = new SshTarget("127.0.0.1", server.getPort(), "oracle", "oracle", HostKeyPolicy.NONE,
+                null, null);
+        var page = new DirectoryLogReader().readPage(definition(target), "{file=\"DefaultServer.log\"}",
                 Instant.ofEpochMilli(1796390000000L), Instant.ofEpochMilli(1796390800000L),
                 10, Direction.BACKWARD, 10_000);
         assertEquals(1, page.events().size());
@@ -129,7 +165,11 @@ class SshDirectoryLogReaderTest {
     }
 
     private ConnectionDefinition connection(String hostKey, String password) {
-        var target = new SshTarget("127.0.0.1", server.getPort(), "oracle", password, null, hostKey);
+        return definition(new SshTarget("127.0.0.1", server.getPort(), "oracle", password, HostKeyPolicy.STRICT,
+                null, hostKey));
+    }
+
+    private ConnectionDefinition definition(SshTarget target) {
         var rules = List.of(new DirectoryFileRule("DefaultServer.log*", StandardCharsets.UTF_8,
                 List.of(WEBLOGIC_RULE)));
         return new ConnectionDefinition("remote", "Remote WebLogic", "Hint",
