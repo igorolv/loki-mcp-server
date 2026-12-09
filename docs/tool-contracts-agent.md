@@ -7,8 +7,8 @@ Read this when adding, changing, diagnosing or reviewing an MCP tool, its argume
 | Tool | Service | Purpose |
 |---|---|---|
 | `listConnections` | `ConnectionsService` | Show names, descriptions, hints and effective planning limits, never secrets or full configuration. |
-| `discoverLogs` | `DiscoveryService` | Discover labels, values or matching stream label sets. |
-| `countLogs` | `CountService` | Build a count expression from the caller's LogQL log query; return counts, not interpretation. |
+| `discoverLogs` | `DiscoveryService` | Discover Loki labels and stream label sets, or list files matching the directory configuration. |
+| `countLogs` | `CountService` | Count matches through Loki or a bounded scan of directory records. |
 | `queryLogs` | `QueryService` | Return one bounded, chronological text page from either end of the window. |
 | `exportLogs` | `ExportService` | Write one local file and return its path, counts, effective format and completion status. |
 

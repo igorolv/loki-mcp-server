@@ -4,7 +4,7 @@ Read this when locating code, changing package responsibilities, dependencies, t
 
 ## Purpose and source layout
 
-The server is a local stdio MCP interface for investigating Loki logs. The model chooses a connection, discovers labels, counts matches, reads bounded pages and requests a file only when needed. Java does the mechanical work; the model interprets incidents. There is no embedded LLM or project-specific LogQL builder.
+The server is a local stdio MCP interface for reading logs from Loki, local directories and remote directories over SFTP. The model chooses a connection, discovers labels, counts matches, reads bounded pages and requests a file only when needed. Java does the mechanical work; the model interprets incidents. There is no embedded LLM or project-specific LogQL builder.
 
 The package root is `ru.it_spectrum.ai.loki.mcp`:
 
@@ -20,7 +20,7 @@ The package root is `ru.it_spectrum.ai.loki.mcp`:
 | `config/` | Spring wiring and stdio server configuration. |
 | `error/` | Controlled error codes and exceptions; lower layers do not depend on `service/`. |
 
-Dependencies flow from tools to services to the client, connection and parser layers. Services do not depend on tool classes. `LokiResponses` are internal transport records; every MCP result is text. See [tool-contracts-agent.md](tool-contracts-agent.md) for the wire boundary and [log-processing-agent.md](log-processing-agent.md) for event flow.
+Dependencies flow from tools to services to the Loki client, directory reader, connection and parser layers. Services do not depend on tool classes. `LokiResponses` are internal transport records; every MCP result is text. See [tool-contracts-agent.md](tool-contracts-agent.md) for the wire boundary and [log-processing-agent.md](log-processing-agent.md) for event flow.
 
 ## Stdio and Spring AI
 
