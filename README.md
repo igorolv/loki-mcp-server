@@ -18,7 +18,17 @@ This stdio MCP server gives an agent five tools to read logs from Grafana Loki (
 | countLogs | Count matching Loki lines, directory log records or JDBC log rows, optionally grouped by label, time bucket or both |
 | exportLogs | Save matching lines to a local file, raw or rendered with a template |
 
-Choose a connection with `listConnections` and pass its name to each data tool. Use the same log query for `queryLogs`, `countLogs` and `exportLogs`. A Loki query can use stream labels such as `{app="backend"} |= "ERROR"`. For a local or SFTP directory, use `discoverLogs` with `label="file"` to find a filename, then query it with a selector such as `{file="DefaultServer.log"} |= "ERROR"`.
+Choose a connection with `listConnections` and pass its name to each data tool. Use the same log query for `queryLogs`, `countLogs` and `exportLogs`. A Loki query uses stream labels such as `{app="backend"} |= "ERROR"`; a local or SFTP directory uses `file` (for example `{file="DefaultServer.log"} |= "ERROR"`); a JDBC database connection uses its configured column labels or an empty selector (for example `{service="SBP"} |= "ERROR"` or `{} |= "Exception"`).
+
+## Why Loki-shaped access to all logs
+
+In real environments, investigating a single incident often crosses several kinds of log storage: modern services in Grafana Loki, legacy servers writing `.log`/`.out` files on local or remote hosts, and application or integration log tables stored in Oracle or PostgreSQL. Without a unified interface, an AI agent has to switch between Loki queries, shell or SFTP file reading, and dialect-specific SQL (`XMLSERIALIZE`, `CLOB` slicing, pagination).
+
+This server gives agents a **single, universal read-only entry point** to all of those log sources in a uniform **Loki-like model**:
+
+- **One workflow for every stand**: the same five tools, LogQL selectors and line filters, bounded chronological pages, time/label counts, and local file export work across Loki, local/SFTP directories and database tables.
+- **Standardized path to Grafana Loki**: legacy file and database logs can be investigated today as if they were already in Loki; when a stand is later migrated to real Grafana Loki, agent prompts and investigation habits stay unchanged and only `connections.json` is updated.
+- **Safe boundaries**: credentials, hosts, paths, JDBC URLs and SQL stay inside operator configuration, while the agent only chooses a named connection and runs bounded read-only queries.
 
 ## Build and run
 
@@ -93,7 +103,8 @@ The server loads configuration strictly at startup without contacting Loki or SS
 1. Call listConnections, choose a stand and use its displayed time windows, queryLogs line cap and request timeout to plan calls.
 2. For Loki, call discoverLogs(connection="dev") for label names, then discoverLogs(connection="dev", label="app") for values. When combinations matter, use discoverLogs(connection="dev", match="{app=\"backend\"}") for full stream label sets or add label="namespace" for namespace values among those sets. Keep match and its window narrow; these are stream labels, not log-line counts. Widen the window on a quiet stand when appropriate.
    For a directory connection, call `discoverLogs(connection="remote-rtk", label="file")`. It lists configured files newest first, with their size and modification time.
-3. Use a LogQL log query with countLogs to check volume and queryLogs to read lines. For example, {app="backend"} |= "ERROR"; groupBy="time", step="1d" gives UTC-aligned 24-hour buckets, and groupBy="app,time" gives counts by app and time. On Loki a named `| regexp` capture can supply a grouping label. For directory logs, use `groupBy="file"`, `"time"` or `"file,time"`, or omit it for a total. Date markers distinguish buckets across midnight.
+   For a JDBC connection, call `discoverLogs(connection="db-ws-log")` for configured label columns, then `discoverLogs(connection="db-ws-log", label="service")` for distinct values in the window.
+3. Use a LogQL log query with countLogs to check volume and queryLogs to read lines. For example, {app="backend"} |= "ERROR"; groupBy="time", step="1d" gives UTC-aligned 24-hour buckets, and groupBy="app,time" gives counts by app and time. On Loki a named `| regexp` capture can supply a grouping label. For directory logs, use `groupBy="file"`, `"time"` or `"file,time"`, or omit it for a total. For JDBC logs, group by any configured label, `"time"` or `"<label>,time"`, or omit it for a total. Date markers distinguish buckets across midnight.
 4. Narrow the query when a page is crowded. queryLogs defaults to the newest page; order="oldest" starts at the beginning of the window. Its footer gives an end for older lines or a start for newer ones. Boundary lines can repeat, and a timestamp containing more lines than a page needs a narrower query.
 5. Call exportLogs when the user asks for a file. Pass the user's destination as directory, such as `C:\tmp\logs`, or omit it for the default export directory. Omitting format uses the connection's configured `exportFormat` template, if the operator set one, and raw otherwise. For directory logs, `format="raw"` writes the records assembled by the configured file rules, including multiline events. On Loki it preserves any `| line_format` transformation. The template `{time} {level} {service} {message}` renders locally. The response gives the path, counts and effective format, not the log contents.
 
@@ -134,7 +145,7 @@ The server log records connection names and auth type at startup, then one bound
 python scripts/live_smoke/run_smoke.py --connection dev
 ~~~
 
-build tests local directory reads and SFTP against an in-process SSH server. It also runs a separate process stdio smoke against loopback mock Loki. integrationTest needs Docker and pinned Loki 2.6.1/3.6.0 images; it writes test data only to its containers. The live smoke uses the example profile and a configured read only stand URL. Contributor rules are in [AGENTS.md](AGENTS.md); design history and open items are in [docs/decisions.md](docs/decisions.md). Users moving from mcp-loki can read the [migration guide](docs/migration-from-mcp-loki.md).
+build tests local directory reads, SFTP against an in-process SSH server, and JDBC queries against an in-memory database. It also runs a separate process stdio smoke against loopback mock Loki. integrationTest needs Docker and pinned Loki 2.6.1/3.6.0 images; it writes test data only to its containers. The live smoke uses the example profile and a configured read only stand URL. Contributor rules are in [AGENTS.md](AGENTS.md); design history and open items are in [docs/decisions.md](docs/decisions.md). Users moving from mcp-loki can read the [migration guide](docs/migration-from-mcp-loki.md).
 
 ## License
 
