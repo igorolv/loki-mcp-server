@@ -118,6 +118,8 @@ class DirectoryLogReaderTest {
                 RecordRule.TimestampType.NCSA, "ts", null);
         assertEquals(Instant.parse("2026-06-19T06:28:55Z"),
                 rule.matchTimestamp("[19/июн/2026:09:28:55 +0300] request", MOSCOW));
+        assertEquals(Instant.parse("2026-02-19T06:28:55Z"),
+                rule.matchTimestamp("[19/февр./2026:09:28:55 +0300] request", MOSCOW));
         assertEquals(Instant.parse("2026-10-19T08:28:55Z"),
                 rule.matchTimestamp("[19/окт/2026:11:28:55 +0300] request", MOSCOW));
         assertEquals(Instant.parse("2026-06-19T06:28:55Z"),
@@ -268,6 +270,13 @@ class DirectoryLogReaderTest {
         assertTrue(scanPage.scanLimited());
         assertNotNull(scanPage.scanNote());
         assertTrue(scanPage.scanNote().contains("Scan byte limit reached"));
+
+        // Reading only the tail of a long record cannot diagnose a missing record-start rule.
+        Files.writeString(dir.resolve("DefaultServer.log"), sb + "x".repeat(2048), CP1251);
+        var partial = new DirectoryLogReader().readPage(smallScanDef, "{file=\"DefaultServer.log\"}",
+                Instant.ofEpochMilli(base), Instant.ofEpochMilli(base + 100_000L), 5, Direction.BACKWARD, 5_000);
+        assertTrue(partial.scanLimited());
+        assertFalse(partial.scanNote().contains("no line matched"));
 
         // 3. timeout stops early
         var clock = new AtomicLong(0);

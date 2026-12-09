@@ -39,7 +39,6 @@ public class DiscoveryService {
     private static final int MAX_NAMES = 100;
     private static final int MAX_VALUES = 200;
     private static final int MAX_SERIES = 50;
-    private static final int MAX_FILE_DETAILS = 8;
     private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final String DIRECTORY_LIST_NOTE =
             "The list is set by the connection files globs; start and end do not filter it.";
@@ -99,12 +98,17 @@ public class DiscoveryService {
                     "Use label=\"file\" to list configured files; use queryLogs with a line filter to read lines.");
         }
         var files = directoryReader.discoverFiles(definition);
-        var values = new TreeSet<String>();
-        for (DirectoryFileInfo file : files) values.add(file.name());
-        String header = "Values of file — " + definition.name() + ": " + values.size()
-                + (values.size() == 1 ? " configured file." : " configured files.");
-        return boundedValues(definition, header, values, MAX_VALUES,
-                directoryFilesFooter(files, definition.timezone()));
+        String header = "Values of file — " + definition.name() + ": " + files.size()
+                + (files.size() == 1 ? " configured file." : " configured files.") + "\n" + DIRECTORY_LIST_NOTE;
+        if (!files.isEmpty()) header += "\nFiles by last modification, newest first (size, modified, name):";
+        var rows = files.stream()
+                .sorted(Comparator.comparingLong(DirectoryFileInfo::lastModifiedMillis).reversed()
+                        .thenComparing(DirectoryFileInfo::name))
+                .limit(MAX_VALUES)
+                .map(file -> "  " + fileSize(file.sizeBytes()) + "  "
+                        + fileModified(file.lastModifiedMillis(), definition.timezone()) + "  " + escape(file.name()))
+                .toList();
+        return boundedRows(definition, header, rows, files.size(), "configured files", "", "Narrow match.");
     }
 
     private String boundedValues(ConnectionDefinition definition, String header, TreeSet<String> values,
@@ -120,30 +124,6 @@ public class DiscoveryService {
                     "Label output does not fit maxResponseBytes of this connection. Raise the limit.");
             lines.removeLast();
         }
-    }
-
-    /**
-     * Directory discovery is scoped by the configured file globs, not by start/end. The list still shows the newest
-     * files first with their size and modification time, so the model can choose the active file without a scan.
-     */
-    private String directoryFilesFooter(List<DirectoryFileInfo> files, ZoneId zone) {
-        var text = new StringBuilder(DIRECTORY_LIST_NOTE);
-        var newest = files.stream()
-                .sorted(Comparator.comparingLong(DirectoryFileInfo::lastModifiedMillis).reversed()
-                        .thenComparing(DirectoryFileInfo::name))
-                .limit(MAX_FILE_DETAILS)
-                .toList();
-        if (!newest.isEmpty()) {
-            text.append("\nFiles by last modification, newest first (size, modified, name):");
-            for (DirectoryFileInfo file : newest) {
-                text.append("\n  ").append(fileSize(file.sizeBytes())).append("  ")
-                        .append(fileModified(file.lastModifiedMillis(), zone)).append("  ").append(file.name());
-            }
-            if (files.size() > newest.size()) {
-                text.append("\n  (+").append(files.size() - newest.size()).append(" older files)");
-            }
-        }
-        return text.toString();
     }
 
     private static String fileSize(long bytes) {
@@ -191,8 +171,10 @@ public class DiscoveryService {
                 + ": " + rows.size() + " label sets " + origin + ".";
         String footer = "Label sets do not count log lines; use countLogs or queryLogs to check lines"
                 + (directory ? "." : " in the window.");
-        return boundedSeriesText(definition, header, rows, MAX_SERIES, "label sets " + origin,
-                directory ? footer + " " + DIRECTORY_LIST_NOTE : footer);
+        return boundedRows(definition, header, rows.stream().limit(MAX_SERIES).toList(), rows.size(),
+                "label sets " + origin,
+                directory ? footer + " " + DIRECTORY_LIST_NOTE : footer,
+                directory ? "Narrow match." : "Narrow match or the time window.");
     }
 
     private String scopedValuesText(ConnectionDefinition definition, QueryTime.Range range, String label,
@@ -206,22 +188,24 @@ public class DiscoveryService {
                 + response.labelSets().size() + " label sets " + origin + ".";
         String footer = "These values describe stream labels, not log-line counts; "
                 + "use countLogs or queryLogs to check lines.";
-        return boundedSeriesText(definition, header, values, MAX_VALUES, "values found among the returned label sets",
-                directory ? footer + " " + DIRECTORY_LIST_NOTE : footer);
+        return boundedRows(definition, header, values.stream().limit(MAX_VALUES).toList(), values.size(),
+                "values found among the returned label sets",
+                directory ? footer + " " + DIRECTORY_LIST_NOTE : footer,
+                directory ? "Narrow match." : "Narrow match or the time window.");
     }
 
     private static String where(QueryTime.Range range, ConnectionDefinition definition, boolean directory) {
         return directory ? "" : ", " + window(range, definition.timezone());
     }
 
-    private String boundedSeriesText(ConnectionDefinition definition, String header, TreeSet<String> rows,
-                                     int maximum, String unit, String completeFooter) {
-        var lines = new ArrayList<>(rows.stream().limit(maximum).toList());
+    private String boundedRows(ConnectionDefinition definition, String header, List<String> rows, int total,
+                               String unit, String completeFooter, String narrowHint) {
+        var lines = new ArrayList<>(rows);
         int budget = definition.limits().maxResponseBytes() - ENVELOPE_BYTES;
         while (true) {
-            int hidden = rows.size() - lines.size();
-            String footer = hidden > 0 ? "Output limit reached: showing " + lines.size() + " of " + rows.size()
-                    + " " + unit + ". Narrow match or the time window." : completeFooter;
+            int hidden = total - lines.size();
+            String footer = hidden > 0 ? "Output limit reached: showing " + lines.size() + " of " + total
+                    + " " + unit + ". " + narrowHint : completeFooter;
             String text = assemble(header, lines, footer);
             if (bytes(text) <= budget) return text;
             if (lines.isEmpty()) throw Errors.failure(ErrorCode.RESPONSE_BUDGET_EXCEEDED,

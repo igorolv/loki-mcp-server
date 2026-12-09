@@ -29,7 +29,8 @@ public record RecordRule(Pattern startPattern, TimestampType timestampType, Stri
             "^(\\d{1,2})/([^/]+)/(\\d{4}):(\\d{2}):(\\d{2}):(\\d{2})(?: ([+-]\\d{2}:?\\d{2}))?$");
     private static final Map<String, Integer> NCSA_MONTHS = Map.ofEntries(
             Map.entry("jan", 1), Map.entry("january", 1), Map.entry("янв", 1), Map.entry("январь", 1),
-            Map.entry("feb", 2), Map.entry("february", 2), Map.entry("фев", 2), Map.entry("февраль", 2),
+            Map.entry("feb", 2), Map.entry("february", 2), Map.entry("фев", 2), Map.entry("февр", 2),
+            Map.entry("февраль", 2),
             Map.entry("mar", 3), Map.entry("march", 3), Map.entry("мар", 3), Map.entry("март", 3),
             Map.entry("apr", 4), Map.entry("april", 4), Map.entry("апр", 4), Map.entry("апрель", 4),
             Map.entry("may", 5), Map.entry("май", 5), Map.entry("мая", 5),

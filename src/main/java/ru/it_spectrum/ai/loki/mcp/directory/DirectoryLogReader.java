@@ -728,7 +728,7 @@ public final class DirectoryLogReader {
         }
 
         void fileFinished(String fileName, FileScan scan) {
-            if (scan.bytes <= 0 || scan.records > 0) return;
+            if (stopped() || scan.bytes <= 0 || scan.records > 0) return;
             if (unparsedFiles.size() < 3) unparsedFiles.add(fileName);
             else unparsedMore++;
         }

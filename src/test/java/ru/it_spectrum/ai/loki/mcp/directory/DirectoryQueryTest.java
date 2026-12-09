@@ -45,6 +45,8 @@ class DirectoryQueryTest {
         assertInvalid("{file=\"DefaultServer.log\"} |= \"a\" or \"b\"");
         assertInvalid("count_over_time({file=\"DefaultServer.log\"}[5m])");
         assertInvalid("{}");
+        assertInvalid("{level=\"ERROR\"}");
+        assertInvalid("{file=~\".+\", level!=\"INFO\"}");
         assertInvalid("{file=~\"[unclosed\"}");
     }
 

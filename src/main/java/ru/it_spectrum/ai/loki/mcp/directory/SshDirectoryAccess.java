@@ -1,6 +1,7 @@
 package ru.it_spectrum.ai.loki.mcp.directory;
 
 import org.apache.sshd.client.SshClient;
+import org.apache.sshd.client.auth.password.UserAuthPasswordFactory;
 import org.apache.sshd.client.config.hosts.HostConfigEntryResolver;
 import org.apache.sshd.client.keyverifier.AcceptAllServerKeyVerifier;
 import org.apache.sshd.client.keyverifier.KnownHostsServerKeyVerifier;
@@ -70,6 +71,7 @@ final class SshDirectoryAccess implements DirectoryAccess {
             client.setSignatureFactories(signatures);
             // The connections file is authoritative; do not let ~/.ssh/config silently change host, user or proxy.
             client.setHostConfigEntryResolver(HostConfigEntryResolver.EMPTY);
+            client.setUserAuthFactories(List.of(UserAuthPasswordFactory.INSTANCE));
             client.setServerKeyVerifier(verifier(target));
             PropertyResolverUtils.updateProperty(client, CoreModuleProperties.IO_CONNECT_TIMEOUT.getName(),
                     (long) connectTimeoutMs);
@@ -140,7 +142,8 @@ final class SshDirectoryAccess implements DirectoryAccess {
                 if (attributes == null) attributes = sftp.lstat(join(name));
                 if (!attributes.isRegularFile()) continue;
                 long modified = attributes.getModifyTime() == null ? 0L : attributes.getModifyTime().toMillis();
-                entries.add(new Entry(name, modified, attributes.getSize()));
+                long size = attributes.getFlags().contains(SftpClient.Attribute.Size) ? attributes.getSize() : -1L;
+                entries.add(new Entry(name, modified, size));
             }
             return entries;
         } catch (RuntimeException failure) {

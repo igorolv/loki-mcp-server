@@ -15,6 +15,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -164,6 +165,35 @@ class DirectoryServicesTest {
                     () -> countService.count("sskv-local", "{file=\"DefaultServer.log\"}", "now-10m", "now",
                             "level,time", "5m"));
             assertEquals(ErrorCode.INVALID_ARGUMENT, badGroupTime.error().code());
+        }
+    }
+
+    @Test
+    void truncatedDiscoveryKeepsNewestFileMetadataAndScope(@TempDir Path temp) throws Exception {
+        Path configFile = temp.resolve("connections.json");
+        Files.writeString(configFile, """
+                {"connections":{"logs":{"type":"directory","directory":".","limits":{"maxResponseBytes":1024},
+                  "files":[{"glob":"*.log","records":[{"startPattern":"^(?<ts>[0-9]+)",
+                  "timestampGroup":"ts","timestampType":"epochMillis"}]}]}}}
+                """);
+        for (int i = 0; i < 201; i++) {
+            Path log = Files.writeString(temp.resolve("file-" + i + ".log"), "x");
+            Files.setLastModifiedTime(log, FileTime.fromMillis(1_700_000_000_000L + i * 1000L));
+        }
+        var registry = new ConnectionRegistry(ConnectionsLoader.loadConfig(configFile, System::getenv).connections());
+        try (var client = new LokiHttpClient(registry)) {
+            var discovery = new DiscoveryService(registry, client);
+            String files = discovery.discover("logs", null, null, "file", null);
+            assertTrue(files.contains("201 configured files"));
+            assertTrue(files.contains("start and end do not filter it"));
+            assertTrue(files.contains("1 B") && files.contains("file-200.log"));
+            assertFalse(files.contains("file-0.log"));
+            assertTrue(files.contains("Output limit reached"));
+            assertTrue(ResponseText.bytes(files) <= 1024 - ResponseText.ENVELOPE_BYTES);
+
+            String series = discovery.discover("logs", null, null, null, "{file=~\".+\"}");
+            assertTrue(series.contains("Narrow match."));
+            assertFalse(series.contains("Narrow match or the time window"));
         }
     }
 

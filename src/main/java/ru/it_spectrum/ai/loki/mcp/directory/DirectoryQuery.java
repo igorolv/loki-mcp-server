@@ -104,6 +104,10 @@ public final class DirectoryQuery {
             while (true) {
                 skipWhitespace();
                 String label = readLabelName();
+                if (!label.equals("file")) {
+                    throw Errors.invalid("Directory selectors support only the file label. "
+                            + "Use a line filter to search log text.");
+                }
                 skipWhitespace();
                 Op op = readSelectorOp();
                 skipWhitespace();
