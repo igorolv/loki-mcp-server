@@ -13,6 +13,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -146,6 +147,40 @@ class DirectoryLogReaderTest {
         assertFalse(page.scanLimited());
         assertEquals(1, page.events().size());
         assertTrue(page.events().getFirst().line().contains("BankruptcyLoadUtils.java:167"));
+    }
+
+    @Test
+    void skipsFilesLastModifiedBeforeTheWindow(@TempDir Path dir) throws Exception {
+        long base = Instant.parse("2026-12-04T13:20:00Z").toEpochMilli();
+        String oldLine = "####<04.12.2026 13:20:00 GMT+03:00> <Info> <App> <H> <S> <T> <> <> <e> <"
+                + (base - 3_600_000L) + "> <BEA-000000> <old>\n";
+        String newLine = "####<04.12.2026 16:25:00 GMT+03:00> <Info> <App> <H> <S> <T> <> <> <e> <"
+                + (base + 300_000L) + "> <BEA-000000> <new>\n";
+        Path oldFile = dir.resolve("RTK-DEV.out00001");
+        Path newFile = dir.resolve("RTK-DEV.out");
+        Files.writeString(oldFile, oldLine, StandardCharsets.UTF_8);
+        Files.writeString(newFile, newLine, StandardCharsets.UTF_8);
+        Files.setLastModifiedTime(oldFile, FileTime.fromMillis(base - 3_600_000L));
+        Files.setLastModifiedTime(newFile, FileTime.fromMillis(base + 600_000L));
+
+        var def = directoryConnection(dir,
+                List.of(new DirectoryFileRule("*.out*", StandardCharsets.UTF_8, List.of(WEBLOGIC_RULE))),
+                ConnectionLimits.DEFAULTS);
+        var reader = new DirectoryLogReader();
+        Instant start = Instant.ofEpochMilli(base);
+        Instant end = Instant.ofEpochMilli(base + 3_600_000L);
+
+        var page = reader.readPage(def, "{file=~\".*out.*\"}", start, end, 10, Direction.BACKWARD, 5_000);
+        assertFalse(page.scanLimited());
+        assertEquals(1, page.events().size());
+        assertTrue(page.events().getFirst().line().contains("<new>"));
+        assertNotNull(page.scanNote());
+        assertTrue(page.scanNote().contains("1 file was skipped"));
+
+        var count = reader.count(def, "{file=~\".*out.*\"}", start, end, null, null, null, null, 5_000);
+        assertEquals(1, count.total());
+        assertNotNull(count.scanNote());
+        assertTrue(count.scanNote().contains("1 file was skipped"));
     }
 
     @Test

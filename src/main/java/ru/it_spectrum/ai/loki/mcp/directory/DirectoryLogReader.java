@@ -120,6 +120,10 @@ public final class DirectoryLogReader {
             var collected = new ArrayList<LogEvent>();
             for (MatchedFile file : files) {
                 if (budget.stopped()) break;
+                if (olderThanWindow(file, start)) {
+                    budget.skipFile();
+                    continue;
+                }
                 if (direction == Direction.BACKWARD) {
                     scanBackward(file, query, start, end, limit, definition.timezone(), budget, collected);
                 } else {
@@ -190,6 +194,10 @@ public final class DirectoryLogReader {
 
             for (MatchedFile file : files) {
                 if (budget.stopped()) break;
+                if (olderThanWindow(file, start)) {
+                    budget.skipFile();
+                    continue;
+                }
                 streamForward(file, query, start, end, definition.timezone(), budget, (ts, labels) -> {
                     total[0]++;
                     if (bucketStepSeconds != null && firstEvalSecond != null && lastEvalSecond != null) {
@@ -256,6 +264,15 @@ public final class DirectoryLogReader {
             if (direction == Direction.BACKWARD) order = order.reversed();
             matched.sort(order.thenComparing(MatchedFile::fileName));
             return matched;
+        }
+
+        /**
+         * A rotated file whose last write is older than the window cannot contain a matching record. The
+         * out-of-order tolerance allows for small clock differences between the host and the application.
+         */
+        private boolean olderThanWindow(MatchedFile file, Instant start) {
+            if (file.lastModifiedMillis() <= 0) return false;
+            return file.lastModifiedMillis() < start.minusSeconds(OUT_OF_ORDER_TOLERANCE_SECONDS).toEpochMilli();
         }
 
         /**
@@ -653,6 +670,7 @@ public final class DirectoryLogReader {
         private String stopNote;
         private final List<String> unparsedFiles = new ArrayList<>();
         private int unparsedMore;
+        private int filesSkipped;
 
         ScanBudget(long maxScanBytes, int maxEventBytes, long deadlineNanos, LongSupplier nanoTime) {
             this.maxScanBytes = maxScanBytes;
@@ -718,6 +736,10 @@ public final class DirectoryLogReader {
             else unparsedMore++;
         }
 
+        void skipFile() {
+            filesSkipped++;
+        }
+
         String note() {
             String info = infoNote();
             if (stopNote == null) return info.isEmpty() ? null : info;
@@ -725,13 +747,21 @@ public final class DirectoryLogReader {
         }
 
         private String infoNote() {
-            if (unparsedFiles.isEmpty()) return "";
-            int count = unparsedFiles.size() + unparsedMore;
-            String names = String.join(", ", unparsedFiles);
-            if (unparsedMore > 0) names += " (+" + unparsedMore + " more)";
-            return (count == 1 ? "1 file was" : count + " files were")
-                    + " read but no line matched a configured record start: " + names
-                    + ". Check files[].records for this connection.";
+            var notes = new ArrayList<String>();
+            if (filesSkipped > 0) {
+                notes.add(filesSkipped == 1
+                        ? "1 file was skipped because it was last modified before the window."
+                        : filesSkipped + " files were skipped because they were last modified before the window.");
+            }
+            if (!unparsedFiles.isEmpty()) {
+                int count = unparsedFiles.size() + unparsedMore;
+                String names = String.join(", ", unparsedFiles);
+                if (unparsedMore > 0) names += " (+" + unparsedMore + " more)";
+                notes.add((count == 1 ? "1 file was" : count + " files were")
+                        + " read but no line matched a configured record start: " + names
+                        + ". Check files[].records for this connection.");
+            }
+            return String.join(" ", notes);
         }
 
         private static String formatBytes(long bytes) {
